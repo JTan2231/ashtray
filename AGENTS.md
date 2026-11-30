@@ -27,7 +27,8 @@ edits alone do not require CI.
 
 Record the job ID from the receipt. Use a three-minute heartbeat to check
 `./ci.sh status JOB` once per interval. Keep chat updates to actionable
-failures and the final result.
+failures and the final result. Your heartbeat should be from the built-in
+harness feature.
 For normal submissions, completion means Telete integrated the change into
 local `master` and installed the CLI and manual. Stop the heartbeat at
 completion and check the result for any worktree that needs manual cleanup.
