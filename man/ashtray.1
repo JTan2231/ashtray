@@ -3,7 +3,7 @@
 .Os
 .Sh NAME
 .Nm ashtray
-.Nd draft system changes in a matrix
+.Nd draft system changes and record observed connections
 .Sh SYNOPSIS
 .Nm
 .Cm draft
@@ -18,6 +18,10 @@
 .Ar command
 .Op Ar argument ...
 .Nm
+.Cm observation
+.Ar command
+.Op Ar argument ...
+.Nm
 .Fl -help | -version
 .Sh DESCRIPTION
 .Nm
@@ -29,13 +33,17 @@ The supported kinds are
 .Cm modification ,
 and
 .Cm addition .
-You can work with your drafts from any directory.
 .Pp
-The two system axes share the same names.
-A pair identifies one cell in each of the three kinds.
+An observation describes existing connections between systems or subsystems.
+Each observation has its own systems and connection IDs.
+Each connection has two endpoints and a description.
+A draft and an observation can have the same name.
+Access either from any directory.
+.Pp
+Both matrix axes use the same system names.
 Either order of the pair selects the same entries.
-Use the same system twice for a change within that system.
-A cell can contain multiple entries.
+Use the same system twice for an entry within that system.
+A pair can have multiple entries.
 .Pp
 Use
 .Fl -help
@@ -135,21 +143,99 @@ The entry keeps its ID when its statement, kind, or pair changes.
 .It Cm change delete Ar draft id
 Withdraw the entry from the proposal.
 .El
-.Ss Names and statements
-Use 1 to 64 ASCII characters for a draft or system name.
+.Ss Observations
+.Bl -tag -width Ds
+.It Cm observation create Ar observation
+Create an empty observation with an unused observation name.
+.It Cm observation list
+List your observation names.
+.It Cm observation show Ar observation Op Fl -pair Ar first second
+Show one count per pair in the upper half of the matrix and on the diagonal.
+Zero means the observation has no recorded connections for the pair.
+A dot marks a pair shown above the diagonal.
+Use
+.Fl -pair
+to read the IDs and descriptions for that pair.
+.It Cm observation rename Ar observation new-name
+Give the observation an unused observation name.
+.It Cm observation delete Ar observation
+Delete the observation, its system list, and its connections.
+.It Cm observation set Ar observation Fl -json Ar json
+Create or replace an observation with a complete save file.
+Pass the JSON as one shell argument, or use
+.Li -
+to read it from standard input.
+The command checks the input before it writes the supplied JSON.
+A valid replacement can restore a damaged observation.
+.Pp
+Supply the arrays
+.Li systems
+and
+.Li connections
+and the positive integer
+.Li next_connection_id .
+Give each connection a unique positive integer
+.Li id
+below
+.Li next_connection_id .
+For its
+.Li pair ,
+list two names from
+.Li systems
+in ascending order.
+Supply its description in
+.Li description .
+.El
+.Ss Observation systems
+.Bl -tag -width Ds
+.It Cm observation system add Ar observation system
+Add a system or subsystem to both axes.
+.It Cm observation system list Ar observation
+List the systems in the observation.
+.It Cm observation system rename Ar observation system new-name
+Give the system an unused name.
+Its connections follow it to the new name.
+.It Cm observation system delete Ar observation system
+Remove a system that has no connections.
+First move or delete each connection that uses it.
+.El
+.Ss Connections
+.Bl -tag -width Ds
+.It Cm observation connection add Ar observation first second description
+Record one connection and print its ID.
+Supply the description as one shell argument.
+State the direction in the description when it matters.
+Connection IDs start at
+.Li c1
+and increase with each addition.
+.It Xo
+.Cm observation connection edit Ar observation id
+.Op Fl -description Ar description
+.Op Fl -pair Ar first second
+.Xc
+Update the description, the endpoints, or both.
+The connection keeps its ID.
+.It Cm observation connection delete Ar observation id
+Remove the connection with the specified ID.
+.El
+.Ss Names and text
+Use 1 to 64 ASCII characters for a draft, observation, or system name.
 Start with a lowercase letter or a digit.
 Use lowercase letters, digits, hyphens, or underscores for the rest.
 .Pp
-Write each statement on one line.
+Write each statement or description on one line.
 Include at least one non-whitespace character and omit control characters.
 .Sh FILES
 .Bl -tag -width Ds
 .It Pa ~/.ashtray/ Ns Ar draft Ns Pa .json
 The saved proposal for the named draft.
+.It Pa ~/.ashtray/observations/ Ns Ar observation Ns Pa .json
+The recorded connections for the named observation.
+.El
+.Pp
 Each edit saves the complete file.
 Concurrent edits take turns writing.
-To recover a deleted draft, restore its JSON file from a backup.
-.El
+To recover a deleted draft or observation, restore its JSON file from a backup.
 .Pp
 To bring a draft from an older project into your store, copy its JSON file
 from the project's
@@ -212,4 +298,17 @@ ashtray draft set billing --json - <<'JSON'
   "next_change_id": 8
 }
 JSON
+.Ed
+.Pp
+Record two connections between checkout and payments.
+Inspect the pair to read both descriptions.
+.Bd -literal -offset indent
+ashtray observation create commerce
+ashtray observation system add commerce checkout
+ashtray observation system add commerce payments
+ashtray observation connection add commerce checkout payments \e
+  "Checkout sends authorization requests to Payments."
+ashtray observation connection add commerce payments checkout \e
+  "Payments sends settlement notices to Checkout."
+ashtray observation show commerce --pair checkout payments
 .Ed

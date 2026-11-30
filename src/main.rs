@@ -7,8 +7,9 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::{ArgAction, ArgGroup, Parser, Subcommand};
-use model::Kind;
+use model::{Draft, Kind, Matrix, Observation};
 use store::Store;
+use view::ShowMatrix;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -21,7 +22,10 @@ struct Cli {
 enum Command {
     /// Manage your proposal drafts.
     #[command(subcommand)]
-    Draft(DraftCommand),
+    Draft(DocumentCommand),
+    /// Record connections between systems.
+    #[command(subcommand)]
+    Observation(ObservationCommand),
     /// Manage the systems on both axes of a draft.
     #[command(subcommand)]
     System(SystemCommand),
@@ -31,45 +35,57 @@ enum Command {
 }
 
 #[derive(Subcommand)]
-enum DraftCommand {
-    /// Create an empty draft.
+enum ObservationCommand {
+    #[command(flatten)]
+    Document(DocumentCommand),
+    /// Manage the systems on both axes of an observation.
+    #[command(subcommand)]
+    System(SystemCommand),
+    /// Record and revise connections between systems.
+    #[command(subcommand)]
+    Connection(ConnectionCommand),
+}
+
+#[derive(Subcommand)]
+enum DocumentCommand {
+    /// Create an empty matrix.
     Create { name: String },
-    /// Create or overwrite a draft with its complete saved JSON.
+    /// Create or replace a matrix with its complete saved JSON.
     Set {
         name: String,
-        /// Supply the draft JSON, or use - to read from standard input.
+        /// Supply the saved JSON, or use - to read from standard input.
         #[arg(long)]
         json: String,
     },
-    /// List draft names.
+    /// List saved matrix names.
     List,
-    /// Show the matrix, or read the changes for one system pair.
+    /// Show the matrix, or read the entries for one system pair.
     Show {
         name: String,
-        /// List change IDs and statements for either ordering of two systems.
+        /// List IDs and statements for either ordering of two systems.
         #[arg(long, action = ArgAction::Set, num_args = 2, value_names = ["SYSTEM_A", "SYSTEM_B"])]
         pair: Option<Vec<String>>,
     },
-    /// Give a draft a new name.
+    /// Give the matrix a new name.
     Rename { name: String, new: String },
-    /// Delete a draft and all its entries.
+    /// Delete the matrix and all its entries.
     Delete { name: String },
 }
 
 #[derive(Subcommand)]
 enum SystemCommand {
     /// Add a system to both axes.
-    Add { draft: String, name: String },
-    /// List systems in a draft.
-    List { draft: String },
-    /// Rename a system and preserve its change entries.
+    Add { matrix: String, name: String },
+    /// List systems in the matrix.
+    List { matrix: String },
+    /// Rename a system and preserve its entries.
     Rename {
-        draft: String,
+        matrix: String,
         old: String,
         new: String,
     },
-    /// Delete a system that has no change entries.
-    Delete { draft: String, name: String },
+    /// Delete a system that has no entries.
+    Delete { matrix: String, name: String },
 }
 
 #[derive(Subcommand)]
@@ -101,82 +117,163 @@ enum ChangeCommand {
     Delete { draft: String, id: String },
 }
 
-fn run(command: Command, out: &mut impl Write) -> Result<()> {
-    let store = Store::open()?;
+#[derive(Subcommand)]
+enum ConnectionCommand {
+    /// Record a connection and print its ID.
+    Add {
+        observation: String,
+        system_a: String,
+        system_b: String,
+        description: String,
+    },
+    /// Revise a connection by ID. Supply at least one field.
+    #[command(group(ArgGroup::new("fields").required(true).multiple(true).args(["description", "pair"])))]
+    Edit {
+        observation: String,
+        id: String,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long, action = ArgAction::Set, num_args = 2, value_names = ["SYSTEM_A", "SYSTEM_B"])]
+        pair: Option<Vec<String>>,
+    },
+    /// Delete one recorded connection.
+    Delete { observation: String, id: String },
+}
+
+fn endpoints(pair: Option<&[String]>) -> Option<(&str, &str)> {
+    pair.map(|p| (p[0].as_str(), p[1].as_str()))
+}
+
+fn document<D: ShowMatrix>(
+    store: &Store<D>,
+    command: DocumentCommand,
+    out: &mut impl Write,
+) -> Result<()> {
     match command {
-        Command::Draft(command) => match command {
-            DraftCommand::Create { name } => store.create(&name)?,
-            DraftCommand::Set { name, json } => {
-                let json = if json == "-" {
-                    io::read_to_string(io::stdin().lock()).context("read draft JSON from stdin")?
-                } else {
-                    json
-                };
-                store.set_json(&name, &json)?;
+        DocumentCommand::Create { name } => store.create(&name)?,
+        DocumentCommand::Set { name, json } => {
+            let json = if json == "-" {
+                io::read_to_string(io::stdin().lock()).context("read JSON from stdin")?
+            } else {
+                json
+            };
+            store.set_json(&name, &json)?;
+        }
+        DocumentCommand::List => {
+            for name in store.list()? {
+                writeln!(out, "{name}")?;
             }
-            DraftCommand::List => {
-                for name in store.list()? {
-                    writeln!(out, "{name}")?;
-                }
-            }
-            DraftCommand::Show { name, pair } => {
-                let draft = store.load(&name)?;
-                let display = match pair {
-                    Some(systems) => view::pair(&name, &draft, &systems[0], &systems[1])?,
-                    None => view::matrix(&name, &draft),
-                };
-                write!(out, "{display}")?;
-            }
-            DraftCommand::Rename { name, new } => store.rename(&name, &new)?,
-            DraftCommand::Delete { name } => store.delete(&name)?,
-        },
-        Command::System(command) => match command {
-            SystemCommand::Add { draft, name } => {
-                store.update(&draft, |draft| draft.add_system(&name))?;
-            }
-            SystemCommand::List { draft } => {
-                for name in store.load(&draft)?.systems {
-                    writeln!(out, "{name}")?;
-                }
-            }
-            SystemCommand::Rename { draft, old, new } => {
-                store.update(&draft, |draft| draft.rename_system(&old, &new))?;
-            }
-            SystemCommand::Delete { draft, name } => {
-                store.update(&draft, |draft| draft.delete_system(&name))?;
-            }
-        },
-        Command::Change(command) => match command {
-            ChangeCommand::Add {
-                draft,
-                system_a,
-                system_b,
-                kind,
-                text,
-            } => {
-                let id = store.update(&draft, |draft| {
-                    draft.add_change(&system_a, &system_b, kind, &text)
-                })?;
-                writeln!(out, "{id}")?;
-            }
-            ChangeCommand::Edit {
-                draft,
-                id,
-                text,
-                kind,
-                pair,
-            } => {
-                let pair = pair.as_ref().map(|p| (p[0].as_str(), p[1].as_str()));
-                store.update(&draft, |draft| {
-                    draft.edit_change(&id, text.as_deref(), kind, pair)
-                })?;
-            }
-            ChangeCommand::Delete { draft, id } => {
-                store.update(&draft, |draft| draft.delete_change(&id))?;
-            }
-        },
+        }
+        DocumentCommand::Show { name, pair } => {
+            let display = store.load(&name)?.show(&name, endpoints(pair.as_deref()))?;
+            write!(out, "{display}")?;
+        }
+        DocumentCommand::Rename { name, new } => store.rename(&name, &new)?,
+        DocumentCommand::Delete { name } => store.delete(&name)?,
     }
     Ok(())
+}
+
+fn system<D: Matrix>(store: &Store<D>, command: SystemCommand, out: &mut impl Write) -> Result<()> {
+    match command {
+        SystemCommand::Add { matrix, name } => {
+            store.update(&matrix, |matrix| matrix.add_system(&name))?;
+        }
+        SystemCommand::List { matrix } => {
+            for name in store.load(&matrix)?.systems() {
+                writeln!(out, "{name}")?;
+            }
+        }
+        SystemCommand::Rename { matrix, old, new } => {
+            store.update(&matrix, |matrix| matrix.rename_system(&old, &new))?;
+        }
+        SystemCommand::Delete { matrix, name } => {
+            store.update(&matrix, |matrix| matrix.delete_system(&name))?;
+        }
+    }
+    Ok(())
+}
+
+fn change(store: &Store<Draft>, command: ChangeCommand, out: &mut impl Write) -> Result<()> {
+    match command {
+        ChangeCommand::Add {
+            draft,
+            system_a,
+            system_b,
+            kind,
+            text,
+        } => {
+            let id = store.update(&draft, |draft| {
+                draft.add_change(&system_a, &system_b, kind, &text)
+            })?;
+            writeln!(out, "{id}")?;
+        }
+        ChangeCommand::Edit {
+            draft,
+            id,
+            text,
+            kind,
+            pair,
+        } => {
+            store.update(&draft, |draft| {
+                draft.edit_change(&id, text.as_deref(), kind, endpoints(pair.as_deref()))
+            })?;
+        }
+        ChangeCommand::Delete { draft, id } => {
+            store.update(&draft, |draft| draft.delete_change(&id))?;
+        }
+    }
+    Ok(())
+}
+
+fn connection(
+    store: &Store<Observation>,
+    command: ConnectionCommand,
+    out: &mut impl Write,
+) -> Result<()> {
+    match command {
+        ConnectionCommand::Add {
+            observation,
+            system_a,
+            system_b,
+            description,
+        } => {
+            let id = store.update(&observation, |obs| {
+                obs.add_connection(&system_a, &system_b, &description)
+            })?;
+            writeln!(out, "{id}")?;
+        }
+        ConnectionCommand::Edit {
+            observation,
+            id,
+            description,
+            pair,
+        } => {
+            store.update(&observation, |obs| {
+                obs.edit_connection(&id, description.as_deref(), endpoints(pair.as_deref()))
+            })?;
+        }
+        ConnectionCommand::Delete { observation, id } => {
+            store.update(&observation, |obs| obs.delete_connection(&id))?;
+        }
+    }
+    Ok(())
+}
+
+fn run(command: Command, out: &mut impl Write) -> Result<()> {
+    match command {
+        Command::Draft(cmd) => document(&Store::<Draft>::open()?, cmd, out),
+        Command::System(cmd) => system(&Store::<Draft>::open()?, cmd, out),
+        Command::Change(cmd) => change(&Store::open()?, cmd, out),
+        Command::Observation(cmd) => {
+            let store = Store::<Observation>::open()?;
+            match cmd {
+                ObservationCommand::Document(cmd) => document(&store, cmd, out),
+                ObservationCommand::System(cmd) => system(&store, cmd, out),
+                ObservationCommand::Connection(cmd) => connection(&store, cmd, out),
+            }
+        }
+    }
 }
 
 fn main() -> ExitCode {

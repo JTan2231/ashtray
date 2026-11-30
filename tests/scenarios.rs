@@ -29,6 +29,17 @@ impl Session {
     }
 
     #[track_caller]
+    fn observation(&self, args: &[&str]) -> String {
+        stdout(
+            self.command()
+                .arg("observation")
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    }
+
+    #[track_caller]
     fn run_from(&self, dir: &Path, args: &[&str]) -> String {
         stdout(self.command().current_dir(dir).args(args).output().unwrap())
     }
@@ -308,4 +319,164 @@ fn two_terminals_can_add_changes_to_the_same_draft() {
         updated.contains("  c3  Send settlement receipts\n"),
         "{updated}"
     );
+}
+
+#[test]
+fn manage_an_observation_independently_of_a_draft_with_the_same_name() {
+    let user = Session::new();
+    user.run(&["draft", "create", "commerce"]);
+    user.run(&["system", "add", "commerce", "ledger"]);
+    assert_eq!(user.observation(&["list"]), "");
+    user.observation(&["create", "commerce"]);
+    user.observation(&["system", "add", "commerce", "checkout"]);
+    assert_eq!(
+        user.observation(&["system", "list", "commerce"]),
+        "checkout\n"
+    );
+
+    user.observation(&["rename", "commerce", "storefront"]);
+    assert_eq!(user.observation(&["list"]), "storefront\n");
+    assert_eq!(user.run(&["draft", "list"]), "commerce\n");
+    user.observation(&["delete", "storefront"]);
+    assert_eq!(user.observation(&["list"]), "");
+    assert_eq!(user.run(&["system", "list", "commerce"]), "ledger\n");
+}
+
+#[test]
+fn record_multiple_connections_and_move_one_to_a_local_pair() {
+    let user = Session::new();
+    user.observation(&["create", "commerce"]);
+    for system in ["checkout", "payments"] {
+        user.observation(&["system", "add", "commerce", system]);
+    }
+    let first = user.observation(&[
+        "connection",
+        "add",
+        "commerce",
+        "checkout",
+        "payments",
+        "Send request",
+    ]);
+    let second = user.observation(&[
+        "connection",
+        "add",
+        "commerce",
+        "payments",
+        "checkout",
+        "Send receipt",
+    ]);
+    assert_eq!((first.trim(), second.trim()), ("c1", "c2"));
+
+    let matrix = user.observation(&["show", "commerce"]);
+    let mut rows = matrix.lines().map(str::split_whitespace);
+    for row in [
+        ["commerce", "checkout", "payments"],
+        ["checkout", "0", "2"],
+        ["payments", ".", "0"],
+    ] {
+        assert!(rows.next().unwrap().eq(row), "{matrix}");
+    }
+    let pair = user.observation(&["show", "commerce", "--pair", "checkout", "payments"]);
+    assert_eq!(
+        pair,
+        user.observation(&["show", "commerce", "--pair", "payments", "checkout"])
+    );
+    assert!(
+        pair.contains("c1  Send request") && pair.contains("c2  Send receipt"),
+        "{pair}"
+    );
+
+    user.observation(&["system", "rename", "commerce", "checkout", "shop"]);
+    let diagnostic = user.reject(&["observation", "system", "delete", "commerce", "shop"]);
+    assert!(diagnostic.contains("c1"), "{diagnostic}");
+    user.observation(&[
+        "connection",
+        "edit",
+        "commerce",
+        "c1",
+        "--pair",
+        "payments",
+        "payments",
+        "--description",
+        "Validate request",
+    ]);
+    let local = user.observation(&["show", "commerce", "--pair", "payments", "payments"]);
+    assert!(local.contains("c1  Validate request"), "{local}");
+    let cross = user.observation(&["show", "commerce", "--pair", "shop", "payments"]);
+    assert!(
+        cross.contains("c2  Send receipt") && !cross.contains("c1"),
+        "{cross}"
+    );
+
+    user.observation(&["connection", "delete", "commerce", "c2"]);
+    user.observation(&["system", "delete", "commerce", "shop"]);
+    assert_eq!(
+        user.observation(&["system", "list", "commerce"]),
+        "payments\n"
+    );
+    let next = user.observation(&[
+        "connection",
+        "add",
+        "commerce",
+        "payments",
+        "payments",
+        "Log receipt",
+    ]);
+    assert_eq!(next, "c3\n");
+}
+
+#[test]
+fn restore_an_observation_and_keep_it_when_a_replacement_is_invalid() {
+    let user = Session::new();
+    user.observation(&["create", "commerce"]);
+    let save = user.home.path().join(".ashtray/observations/commerce.json");
+    fs::write(&save, b"{").unwrap();
+
+    let restored = r#"{
+  "systems": ["checkout", "payments"],
+  "connections": [{"id": 5, "pair": ["checkout", "payments"], "description": "Send receipt"}],
+  "next_connection_id": 8
+}"#;
+    let backup = user.home.path().join("backup.json");
+    fs::write(&backup, restored).unwrap();
+    let output = user
+        .command()
+        .args(["observation", "set", "commerce", "--json", "-"])
+        .stdin(fs::File::open(backup).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(stdout(output), "");
+    assert_eq!(fs::read_to_string(&save).unwrap(), restored);
+
+    for invalid in [
+        restored.replace(r#""id": 5"#, r#""id": 8"#),
+        restored.replace(
+            r#""pair": ["checkout", "payments"]"#,
+            r#""pair": ["payments", "checkout"]"#,
+        ),
+        restored.replace(
+            r#""pair": ["checkout", "payments"]"#,
+            r#""pair": ["checkout", "ledger"]"#,
+        ),
+        restored.replace("Send receipt", "  "),
+        restored.replace(r#""description":"#, r#""kind": "addition", "description":"#),
+    ] {
+        assert!(
+            !user
+                .reject(&["observation", "set", "commerce", "--json", &invalid])
+                .is_empty()
+        );
+        assert_eq!(fs::read_to_string(&save).unwrap(), restored);
+    }
+    let details = user.observation(&["show", "commerce", "--pair", "payments", "checkout"]);
+    assert!(details.contains("c5  Send receipt"), "{details}");
+    let next = user.observation(&[
+        "connection",
+        "add",
+        "commerce",
+        "checkout",
+        "payments",
+        "Send request",
+    ]);
+    assert_eq!(next, "c8\n");
 }

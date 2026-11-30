@@ -1,23 +1,26 @@
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, ErrorKind, Write};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use tempfile::NamedTempFile;
 
-use crate::model::{Draft, validate_name};
+use crate::model::{Matrix, validate_name};
 
-pub struct Store {
+pub struct Store<D> {
     directory: PathBuf,
+    document: PhantomData<D>,
 }
 
-impl Store {
+impl<D: Matrix> Store<D> {
     pub fn open() -> Result<Self> {
         let home = std::env::home_dir()
             .filter(|path| path.is_absolute())
-            .context("cannot determine an absolute home directory for the draft store")?;
+            .context("cannot determine an absolute home directory for the Ashtray store")?;
         Ok(Self {
-            directory: home.join(".ashtray"),
+            directory: home.join(".ashtray").join(D::STORE_DIRECTORY),
+            document: PhantomData,
         })
     }
 
@@ -41,7 +44,7 @@ impl Store {
         fs::create_dir_all(&self.directory)
             .with_context(|| format!("create {}", self.directory.display()))?;
         let lock = self.open_lock_file()?;
-        lock.lock().context("lock the draft store for writing")?;
+        lock.lock().context("lock the store for writing")?;
         Ok(lock)
     }
 
@@ -53,15 +56,14 @@ impl Store {
                 }
                 self.open_lock_file()?
             }
-            result => result.context("open the draft store lock")?,
+            result => result.context("open the store lock")?,
         };
-        lock.lock_shared()
-            .context("lock the draft store for listing")?;
+        lock.lock_shared().context("lock the store for listing")?;
         let entries = fs::read_dir(&self.directory)
             .with_context(|| format!("list {}", self.directory.display()))?;
         let mut names = Vec::new();
         for entry in entries {
-            let entry = entry.context("read a draft directory entry")?;
+            let entry = entry.context("read a store directory entry")?;
             let path = entry.path();
             if path.extension().is_some_and(|ext| ext == "json")
                 && entry.file_type()?.is_file()
@@ -78,71 +80,79 @@ impl Store {
     pub fn create(&self, name: &str) -> Result<()> {
         let path = self.path(name)?;
         let _lock = self.write_lock()?;
-        let file = self.prepare(&Draft::default())?;
+        let file = self.prepare(&D::default())?;
         match file.persist_noclobber(&path) {
             Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
-                bail!("draft '{name}' already exists")
+                bail!("{} '{name}' already exists", D::NAME)
             }
-            result => result.with_context(|| format!("create draft '{name}'"))?,
+            result => result.with_context(|| format!("create {} '{name}'", D::NAME))?,
         };
         Ok(())
     }
 
     pub fn set_json(&self, name: &str, json: &str) -> Result<()> {
         let path = self.path(name)?;
-        let draft: Draft = serde_json::from_str(json).context("read draft JSON")?;
-        draft
+        let document: D =
+            serde_json::from_str(json).with_context(|| format!("read {} JSON", D::NAME))?;
+        document
             .validate()
-            .with_context(|| format!("invalid draft '{name}'"))?;
+            .with_context(|| format!("invalid {} '{name}'", D::NAME))?;
         let _lock = self.write_lock()?;
-        self.prepare_file(|file| file.write_all(json.as_bytes()).context("write the draft"))?
-            .persist(path)
-            .with_context(|| format!("save draft '{name}'"))?;
+        self.prepare_file(|file| {
+            file.write_all(json.as_bytes())
+                .context("write the document")
+        })?
+        .persist(path)
+        .with_context(|| format!("save {} '{name}'", D::NAME))?;
         Ok(())
     }
 
-    pub fn load(&self, name: &str) -> Result<Draft> {
+    pub fn load(&self, name: &str) -> Result<D> {
         let path = self.path(name)?;
         let file = match File::open(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => bail!("draft '{name}' does not exist"),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                bail!("{} '{name}' does not exist", D::NAME)
+            }
             result => result.with_context(|| format!("open {}", path.display()))?,
         };
-        let draft: Draft = serde_json::from_reader(BufReader::new(file))
-            .with_context(|| format!("read draft from {}", path.display()))?;
-        draft
+        let document: D = serde_json::from_reader(BufReader::new(file))
+            .with_context(|| format!("read {} from {}", D::NAME, path.display()))?;
+        document
             .validate()
-            .with_context(|| format!("invalid draft '{name}'"))?;
-        Ok(draft)
+            .with_context(|| format!("invalid {} '{name}'", D::NAME))?;
+        Ok(document)
     }
 
-    pub fn update<T>(&self, name: &str, edit: impl FnOnce(&mut Draft) -> Result<T>) -> Result<T> {
+    pub fn update<T>(&self, name: &str, edit: impl FnOnce(&mut D) -> Result<T>) -> Result<T> {
         let path = self.path(name)?;
         let _lock = self.write_lock()?;
-        let mut draft = self.load(name)?;
-        let result = edit(&mut draft)?;
-        self.prepare(&draft)?
+        let mut document = self.load(name)?;
+        let result = edit(&mut document)?;
+        self.prepare(&document)?
             .persist(&path)
-            .with_context(|| format!("save draft '{name}'"))?;
+            .with_context(|| format!("save {} '{name}'", D::NAME))?;
         Ok(result)
     }
 
-    fn prepare(&self, draft: &Draft) -> Result<NamedTempFile> {
-        draft.validate()?;
+    fn prepare(&self, document: &D) -> Result<NamedTempFile> {
+        document.validate()?;
         self.prepare_file(|file| {
             let mut writer = BufWriter::new(file);
-            serde_json::to_writer_pretty(&mut writer, draft).context("write the draft")?;
+            serde_json::to_writer_pretty(&mut writer, document).context("write the document")?;
             writer
                 .write_all(b"\n")
-                .context("finish writing the draft")?;
-            writer.flush().context("flush the draft file")
+                .context("finish writing the document")?;
+            writer.flush().context("flush the document file")
         })
     }
 
     // The temporary file lives beside its destination so the rename is atomic.
     fn prepare_file(&self, write: impl FnOnce(&mut File) -> Result<()>) -> Result<NamedTempFile> {
-        let mut file = NamedTempFile::new_in(&self.directory).context("create a draft file")?;
+        let mut file = NamedTempFile::new_in(&self.directory).context("create a document file")?;
         write(file.as_file_mut())?;
-        file.as_file().sync_all().context("sync the draft file")?;
+        file.as_file()
+            .sync_all()
+            .context("sync the document file")?;
         Ok(file)
     }
 
@@ -150,17 +160,23 @@ impl Store {
         let source = self.path(old)?;
         let target = self.path(new)?;
         let _lock = self.write_lock()?;
-        ensure!(source.is_file(), "draft '{old}' does not exist");
-        ensure!(!entry_exists(&target)?, "draft '{new}' already exists");
-        fs::rename(source, target).with_context(|| format!("rename draft '{old}' to '{new}'"))
+        ensure!(source.is_file(), "{} '{old}' does not exist", D::NAME);
+        ensure!(
+            !entry_exists(&target)?,
+            "{} '{new}' already exists",
+            D::NAME
+        );
+        fs::rename(source, target).with_context(|| format!("rename {} '{old}' to '{new}'", D::NAME))
     }
 
     pub fn delete(&self, name: &str) -> Result<()> {
         let path = self.path(name)?;
         let _lock = self.write_lock()?;
         match fs::remove_file(path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => bail!("draft '{name}' does not exist"),
-            result => result.with_context(|| format!("delete draft '{name}'")),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                bail!("{} '{name}' does not exist", D::NAME)
+            }
+            result => result.with_context(|| format!("delete {} '{name}'", D::NAME)),
         }
     }
 }
