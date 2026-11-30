@@ -9,54 +9,29 @@ parties what is changing, where, and what might be missing.
 
 ## Install
 
-Ashtray supports Rust 1.89 or later. With rustup, this checkout selects the
-toolchain in `rust-toolchain.toml`. Build and install from the repository root.
+Use Rust 1.89 or later. Install the CLI and manual from the repository root.
 
 ```sh
 cargo install --locked --path .
-```
-
-Install the manual in your user manual directory.
-
-```sh
 mkdir -p ~/.local/share/man/man1
 install -m 644 man/ashtray.1 ~/.local/share/man/man1/ashtray.1
-man -M ~/.local/share/man ashtray
 ```
 
-## Tests
+Read the installed manual with `man -M ~/.local/share/man ashtray`.
 
-Run `cargo test --locked` to exercise the built `ashtray` command. Every test
-must follow a user scenario in its own temporary home, issuing CLI commands
-and checking their output and exit status. Add scenarios to
-[`tests/scenarios.rs`](tests/scenarios.rs).
+## Tests and CI
 
-## CI
+Run the CLI scenarios with `cargo test --locked`.
 
-CI uses Telete, Git, jq, rsync, and the pinned Rust toolchain on macOS.
-Submit a committed revision (the default is `HEAD`) and follow it through
-installation.
+Submit the current commit for CI and installation. Check the queue with
+`./ci.sh status`.
 
 ```sh
 ./ci.sh submit --follow
-./ci.sh status
 ```
 
-Telete runs rustfmt, Clippy, and the tests, then integrates into local
-`master` and installs the release binary and manual under `~/.local`.
-Set `ASHTRAY_PREFIX` before starting the worker to choose another prefix.
-If integration combines changes from both branches, CI checks the combined
-source before installation.
+## Further documentation
 
-All jobs for this clone share a build directory under `ashtray-ci/` in the
-Git common directory. CI compares source files by content so unchanged files
-keep their timestamps across Telete checkouts. The integration tests build
-the release CLI, and deployment installs the prepared binary. Tests still run
-on every submission.
-
-## Documentation
-
-For commands, a worked proposal, storage, and recovery, read
-[ashtray(1)](man/ashtray.1).
-
-Open the manual directly from the checkout with `man ./man/ashtray.1`.
+- [ashtray(1)](man/ashtray.1) covers commands, a worked proposal, storage, and
+  recovery. Open it from the checkout with `man ./man/ashtray.1`.
+- [Repository CI](ci/README.md) covers build requirements, checks, and deployment.
