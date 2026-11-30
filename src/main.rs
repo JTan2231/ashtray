@@ -43,7 +43,7 @@ enum DraftCommand {
     },
     /// List draft names.
     List,
-    /// Show the matrix, or read the changes for one system pair.
+    /// Show proposed changes for the draft or one system pair.
     Show {
         name: String,
         /// List change IDs and statements for either ordering of two systems.
@@ -123,7 +123,7 @@ fn run(command: Command, out: &mut impl Write) -> Result<()> {
                 let draft = store.load(&name)?;
                 let display = match pair {
                     Some(systems) => view::pair(&name, &draft, &systems[0], &systems[1])?,
-                    None => view::matrix(&name, &draft),
+                    None => view::overview(&name, &draft),
                 };
                 write!(out, "{display}")?;
             }
