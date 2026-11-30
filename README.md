@@ -1,8 +1,11 @@
 # Ashtray
 
-Ashtray is a command-line tool for drafting system changes. It shows proposed
-removals, modifications, and additions in an ASCII matrix of system pairs.
-Drafts are saved in `~/.ashtray/` and are available from any working directory.
+Making changes to broader systems with regular agent prose is fraught with peril.
+I found it far too easy for unvetted changes to slip through or for the model's
+reasoning to fall short in an otherwise well-formed chat message.
+
+Ashtray is an attempt to structure change proposals to make it clear to both
+parties what is changing, where, and what might be missing.
 
 ## Install
 
