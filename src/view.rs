@@ -5,6 +5,7 @@ use comfy_table::{ContentArrangement, Table, presets::NOTHING};
 use terminal_size::terminal_size_of;
 
 use crate::model::{Draft, Kind, Matrix, Observation};
+use crate::output::{MAX_WIDTH, write_wrapped};
 
 pub trait ShowMatrix: Matrix {
     fn show(&self, name: &str, pair: Option<(&str, &str)>) -> Result<String>;
@@ -25,7 +26,7 @@ impl ShowMatrix for Draft {
     fn show(&self, name: &str, pair: Option<(&str, &str)>) -> Result<String> {
         if let Some((a, b)) = pair {
             let pair = self.system_pair(a, b)?;
-            let mut output = format!("{name}  {} x {}\n", pair[0], pair[1]);
+            let mut output = pair_heading(name, &pair);
             for (kind, label) in [
                 (Kind::Removal, "Removals"),
                 (Kind::Modification, "Modifications"),
@@ -69,7 +70,7 @@ impl ShowMatrix for Observation {
     fn show(&self, name: &str, pair: Option<(&str, &str)>) -> Result<String> {
         if let Some((a, b)) = pair {
             let pair = self.system_pair(a, b)?;
-            let mut output = format!("{name}  {} x {}\n", pair[0], pair[1]);
+            let mut output = pair_heading(name, &pair);
             let entries = self
                 .connections
                 .iter()
@@ -107,6 +108,12 @@ impl ShowMatrix for Observation {
     }
 }
 
+fn pair_heading(name: &str, [a, b]: &[String; 2]) -> String {
+    let mut output = String::new();
+    write_wrapped(&mut output, &format!("{name}  {a} x {b}"), "");
+    output
+}
+
 fn write_entries<'a>(
     output: &mut String,
     label: &str,
@@ -118,12 +125,13 @@ fn write_entries<'a>(
         output.push_str("  (none)\n");
     }
     for (id, text) in entries {
-        writeln!(output, "  c{id}  {text}").unwrap();
+        write_wrapped(output, text, &format!("  c{id}  "));
     }
 }
 
 fn overview_table(headers: &[&str]) -> Table {
-    let width = terminal_size_of(std::io::stdout()).map_or(100, |(width, _)| width.0);
+    let width =
+        terminal_size_of(std::io::stdout()).map_or(MAX_WIDTH, |(width, _)| width.0.min(MAX_WIDTH));
     let mut table = Table::new();
     table
         .load_style(NOTHING)

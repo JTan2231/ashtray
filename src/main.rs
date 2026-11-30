@@ -1,4 +1,5 @@
 mod model;
+mod output;
 mod search;
 mod store;
 mod view;
@@ -13,7 +14,7 @@ use store::Store;
 use view::ShowMatrix;
 
 #[derive(Parser)]
-#[command(version, about)]
+#[command(version, about, max_term_width = usize::from(output::MAX_WIDTH))]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -281,7 +282,9 @@ fn run(command: Command, out: &mut impl Write) -> Result<()> {
 }
 
 fn main() -> ExitCode {
-    let command = Cli::parse().command;
+    let command = Cli::try_parse()
+        .unwrap_or_else(|err| output::exit_with_usage(&err))
+        .command;
     match run(command, &mut io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err)
@@ -292,7 +295,8 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(err) => {
-            eprintln!("ashtray: {err:#}");
+            let message = output::wrap_message(&format!("ashtray: {err:#}"));
+            let _ = io::stderr().lock().write_all(message.as_bytes());
             ExitCode::FAILURE
         }
     }
