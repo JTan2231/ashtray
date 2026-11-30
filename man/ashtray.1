@@ -152,12 +152,15 @@ Create an empty observation with an unused observation name.
 .It Cm observation list
 List your observation names.
 .It Cm observation show Ar observation Op Fl -pair Ar first second
-Show one count per pair in the upper half of the matrix and on the diagonal.
-Zero means the observation has no recorded connections for the pair.
-A dot marks a pair shown above the diagonal.
+Show one table row for each recorded connection.
+Each row gives both system names, the connection ID, and the full description.
+Long descriptions continue in the same column.
+The table groups rows by system pair in ascending name order.
+Within each pair, rows follow numeric ID order.
+.Pp
 Use
 .Fl -pair
-to read the IDs and descriptions for that pair.
+to read the IDs and descriptions for one pair.
 .It Cm observation rename Ar observation new-name
 Give the observation an unused observation name.
 .It Cm observation delete Ar observation
@@ -308,7 +311,6 @@ JSON
 .Ed
 .Pp
 Record two connections between checkout and payments.
-Inspect the pair to read both descriptions.
 .Bd -literal -offset indent
 ashtray observation create commerce
 ashtray observation system add commerce checkout
@@ -317,5 +319,14 @@ ashtray observation connection add commerce checkout payments \e
   "Checkout sends authorization requests to Payments."
 ashtray observation connection add commerce payments checkout \e
   "Payments sends settlement notices to Checkout."
-ashtray observation show commerce --pair checkout payments
+.Ed
+.Pp
+Show the recorded connections.
+.Bd -literal -offset indent
+ashtray observation show commerce
+
+commerce
+System A  System B  ID  Description
+checkout  payments  c1  Checkout sends authorization requests to Payments.
+checkout  payments  c2  Payments sends settlement notices to Checkout.
 .Ed

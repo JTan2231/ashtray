@@ -370,7 +370,15 @@ fn manage_an_observation_independently_of_a_draft_with_the_same_name() {
     user.run(&["system", "add", "commerce", "ledger"]);
     assert_eq!(user.observation(&["list"]), "");
     user.observation(&["create", "commerce"]);
+    assert_eq!(
+        user.observation(&["show", "commerce"]),
+        "commerce\nNo systems in this observation.\n"
+    );
     user.observation(&["system", "add", "commerce", "checkout"]);
+    assert_eq!(
+        user.observation(&["show", "commerce"]),
+        "commerce\nNo recorded connections.\n"
+    );
     assert_eq!(
         user.observation(&["system", "list", "commerce"]),
         "checkout\n"
@@ -409,15 +417,15 @@ fn record_multiple_connections_and_move_one_to_a_local_pair() {
     ]);
     assert_eq!((first.trim(), second.trim()), ("c1", "c2"));
 
-    let matrix = user.observation(&["show", "commerce"]);
-    let mut rows = matrix.lines().map(str::split_whitespace);
-    for row in [
-        ["commerce", "checkout", "payments"],
-        ["checkout", "0", "2"],
-        ["payments", ".", "0"],
-    ] {
-        assert!(rows.next().unwrap().eq(row), "{matrix}");
-    }
+    assert_eq!(
+        user.observation(&["show", "commerce"]),
+        concat!(
+            "commerce\n",
+            "System A  System B  ID  Description\n",
+            "checkout  payments  c1  Send request\n",
+            "checkout  payments  c2  Send receipt\n",
+        )
+    );
     let pair = user.observation(&["show", "commerce", "--pair", "checkout", "payments"]);
     assert_eq!(
         pair,
@@ -476,8 +484,12 @@ fn restore_an_observation_and_keep_it_when_a_replacement_is_invalid() {
 
     let restored = r#"{
   "systems": ["checkout", "payments"],
-  "connections": [{"id": 5, "pair": ["checkout", "payments"], "description": "Send receipt"}],
-  "next_connection_id": 8
+  "connections": [
+    {"id": 3, "pair": ["payments", "payments"], "description": "Record payment"},
+    {"id": 10, "pair": ["checkout", "payments"], "description": "Send refund"},
+    {"id": 5, "pair": ["checkout", "payments"], "description": "Send receipt"}
+  ],
+  "next_connection_id": 12
 }"#;
     let backup = user.home.path().join("backup.json");
     fs::write(&backup, restored).unwrap();
@@ -489,9 +501,19 @@ fn restore_an_observation_and_keep_it_when_a_replacement_is_invalid() {
         .unwrap();
     assert_eq!(stdout(output), "");
     assert_eq!(fs::read_to_string(&save).unwrap(), restored);
+    assert_eq!(
+        user.observation(&["show", "commerce"]),
+        concat!(
+            "commerce\n",
+            "System A  System B  ID   Description\n",
+            "checkout  payments  c5   Send receipt\n",
+            "checkout  payments  c10  Send refund\n",
+            "payments  payments  c3   Record payment\n",
+        )
+    );
 
     for invalid in [
-        restored.replace(r#""id": 5"#, r#""id": 8"#),
+        restored.replace(r#""id": 5"#, r#""id": 12"#),
         restored.replace(
             r#""pair": ["checkout", "payments"]"#,
             r#""pair": ["payments", "checkout"]"#,
@@ -520,5 +542,5 @@ fn restore_an_observation_and_keep_it_when_a_replacement_is_invalid() {
         "payments",
         "Send request",
     ]);
-    assert_eq!(next, "c8\n");
+    assert_eq!(next, "c12\n");
 }

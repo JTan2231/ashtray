@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use anyhow::Result;
@@ -46,16 +45,7 @@ fn draft_overview(name: &str, draft: &Draft) -> String {
     let mut changes: Vec<_> = draft.changes.iter().collect();
     changes.sort_unstable_by_key(|c| (&c.pair, c.kind, c.id));
 
-    let mut table = Table::new();
-    let width = terminal_size_of(std::io::stdout()).map_or(100, |(width, _)| width.0);
-    table
-        .load_style(NOTHING)
-        .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_width(width)
-        .set_header(["System A", "System B", "Kind", "ID", "Proposed change"]);
-    for column in table.column_iter_mut() {
-        column.set_padding((0, 2));
-    }
+    let mut table = overview_table(&["System A", "System B", "Kind", "ID", "Proposed change"]);
     for change in changes {
         let [a, b] = &change.pair;
         let kind = match change.kind {
@@ -82,7 +72,7 @@ impl ShowMatrix for Observation {
             return Ok(output);
         }
 
-        Ok(observation_matrix(name, self))
+        Ok(observation_overview(name, self))
     }
 }
 
@@ -101,48 +91,40 @@ fn write_entries<'a>(
     }
 }
 
-fn observation_matrix(name: &str, observation: &Observation) -> String {
-    let systems = &observation.systems;
-    if systems.is_empty() {
+fn observation_overview(name: &str, observation: &Observation) -> String {
+    if observation.systems.is_empty() {
         return format!("{name}\nNo systems in this observation.\n");
     }
+    if observation.connections.is_empty() {
+        return format!("{name}\nNo recorded connections.\n");
+    }
 
-    let mut counts = BTreeMap::<(&str, &str), usize>::new();
-    for connection in &observation.connections {
+    let mut connections: Vec<_> = observation.connections.iter().collect();
+    connections.sort_unstable_by_key(|c| (&c.pair, c.id));
+
+    let mut table = overview_table(&["System A", "System B", "ID", "Description"]);
+    for connection in connections {
         let [a, b] = &connection.pair;
-        *counts.entry((a, b)).or_default() += 1;
+        table.add_row([
+            a,
+            b,
+            &format!("c{}", connection.id),
+            &connection.description,
+        ]);
     }
+    format!("{name}\n{}\n", table.trim_fmt())
+}
 
-    let mut widths: BTreeMap<_, _> = systems.iter().map(|s| (s.as_str(), s.len())).collect();
-    for ((_, b), count) in &counts {
-        widths
-            .entry(b)
-            .and_modify(|w| *w = (*w).max(count.to_string().len()));
+fn overview_table(headers: &[&str]) -> Table {
+    let width = terminal_size_of(std::io::stdout()).map_or(100, |(width, _)| width.0);
+    let mut table = Table::new();
+    table
+        .load_style(NOTHING)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_width(width)
+        .set_header(headers);
+    for column in table.column_iter_mut() {
+        column.set_padding((0, 2));
     }
-
-    let row_width = systems
-        .iter()
-        .map(String::len)
-        .max()
-        .unwrap_or(0)
-        .max(name.len());
-    let mut output = format!("{name:<row_width$}");
-    for (system, width) in &widths {
-        write!(output, "  {system:>width$}").unwrap();
-    }
-    output.push('\n');
-    for a in systems {
-        write!(output, "{a:<row_width$}").unwrap();
-        for (&b, width) in &widths {
-            if a.as_str() > b {
-                write!(output, "  {:>width$}", ".").unwrap();
-            } else {
-                let count = counts.get(&(a, b)).copied().unwrap_or_default();
-                write!(output, "  {count:>width$}").unwrap();
-            }
-        }
-        output.push('\n');
-    }
-    output.push_str("\nCounts are recorded connections. A dot marks a mirrored pair.\n");
-    output
+    table
 }
