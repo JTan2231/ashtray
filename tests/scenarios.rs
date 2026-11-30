@@ -3,6 +3,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use tempfile::{TempDir, tempdir};
+use unicode_width::UnicodeWidthStr;
 
 struct Session {
     home: TempDir,
@@ -18,6 +19,7 @@ impl Session {
     fn command(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ashtray"));
         cmd.current_dir(self.home.path())
+            .env("NO_COLOR", "1")
             .env("HOME", self.home.path())
             .env("USERPROFILE", self.home.path());
         cmd
@@ -52,14 +54,23 @@ impl Session {
             Some(1),
             "ashtray {args:?}: {output:?}"
         );
-        String::from_utf8(output.stderr).unwrap()
+        read_output(output.stderr)
     }
 }
 
 #[track_caller]
 fn stdout(output: Output) -> String {
     assert!(output.status.success(), "{output:?}");
-    String::from_utf8(output.stdout).unwrap()
+    read_output(output.stdout)
+}
+
+#[track_caller]
+fn read_output(bytes: Vec<u8>) -> String {
+    let text = String::from_utf8(bytes).unwrap();
+    for line in text.lines() {
+        assert!(line.width() <= 80, "line exceeds 80 columns: {line:?}");
+    }
+    text
 }
 
 #[test]
@@ -283,7 +294,11 @@ fn revise_a_change_to_remove_a_system_from_the_proposal() {
     assert_eq!(user.run(&["system", "list", "billing"]), "ledger\n");
     let details = user.run(&["draft", "show", "billing", "--pair", "ledger", "ledger"]);
     assert!(
-        details.contains(&format!("Modifications\n  {id}  {statement}\n")),
+        details
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains(&format!("Modifications {id} {statement}")),
         "{details}"
     );
     let overview = user.run(&["draft", "show", "billing"]);
@@ -292,8 +307,9 @@ fn revise_a_change_to_remove_a_system_from_the_proposal() {
         concat!(
             "billing\n",
             "System A  System B  Kind          ID  Proposed change\n",
-            "ledger    ledger    modification  c1  Include the currency in each ledger record so the billing\n",
-            "                                      team can reconcile payments in the original currency.\n",
+            "ledger    ledger    modification  c1  Include the currency in each ledger\n",
+            "                                      record so the billing team can reconcile\n",
+            "                                      payments in the original currency.\n",
         )
     );
 }
@@ -473,6 +489,61 @@ fn record_multiple_connections_and_move_one_to_a_local_pair() {
         "Log receipt",
     ]);
     assert_eq!(next, "c3\n");
+}
+
+#[test]
+fn read_a_long_observation_in_the_overview_and_pair_detail() {
+    let user = Session::new();
+    let name = "example-".repeat(8);
+    let system = "boundary".repeat(8);
+    let description = "確認".repeat(65);
+    user.observation(&["create", &name]);
+    user.observation(&["system", "add", &name, &system]);
+    user.observation(&["connection", "add", &name, &system, &system, &description]);
+
+    let overview = user.observation(&["show", &name]);
+    let detail = user.observation(&["show", &name, "--pair", &system, &system]);
+    let heading = format!("{name}{system}x{system}");
+    assert!(
+        detail
+            .split_whitespace()
+            .collect::<String>()
+            .starts_with(&heading),
+        "{detail}"
+    );
+    for display in [overview, detail] {
+        let displayed_text: String = display.chars().filter(|c| !c.is_ascii()).collect();
+        assert_eq!(displayed_text, description, "{display}");
+    }
+}
+
+#[test]
+fn read_usage_and_diagnostics_for_long_command_lines() {
+    let user = Session::new();
+    let help = user.observation(&["connection", "edit", "--help"]);
+    assert!(
+        help.contains("--description") && help.contains("<ID>"),
+        "{help}"
+    );
+
+    let name = "界".repeat(100);
+    let invalid_name = user.reject(&["draft", "create", &name]);
+    assert!(invalid_name.contains("invalid name"), "{invalid_name}");
+    let output = user.command().arg(format!("{name}\tend")).output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let invalid_command = read_output(output.stderr);
+    assert!(invalid_command.contains("subcommand"), "{invalid_command}");
+    assert!(invalid_command.contains("\\tend"), "{invalid_command}");
+    for diagnostic in [invalid_name, invalid_command] {
+        assert!(
+            diagnostic
+                .split_whitespace()
+                .collect::<String>()
+                .contains(&name),
+            "{diagnostic}"
+        );
+    }
 }
 
 #[test]
