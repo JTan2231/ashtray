@@ -59,7 +59,7 @@ enum DocumentCommand {
     },
     /// List saved matrix names.
     List,
-    /// Show the matrix, or read the entries for one system pair.
+    /// Show the overview, or read the entries for one system pair.
     Show {
         name: String,
         /// List IDs and statements for either ordering of two systems.

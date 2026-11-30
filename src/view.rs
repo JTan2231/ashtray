@@ -1,7 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use anyhow::Result;
+use comfy_table::{ContentArrangement, Table, presets::NOTHING};
+use terminal_size::terminal_size_of;
 
 use crate::model::{Draft, Kind, Matrix, Observation};
 
@@ -29,28 +31,41 @@ impl ShowMatrix for Draft {
             return Ok(output);
         }
 
-        if self.systems.is_empty() {
-            return Ok(format!("{name}\nNo systems in this draft.\n"));
-        }
-        let mut counts = BTreeMap::<(&str, &str), [usize; 3]>::new();
-        for change in &self.changes {
-            let [a, b] = &change.pair;
-            counts.entry((a, b)).or_default()[change.kind as usize] += 1;
-        }
-        let cells = counts
-            .into_iter()
-            .map(|(pair, [removals, modifications, additions])| {
-                (pair, format!("{removals}/{modifications}/{additions}"))
-            })
-            .collect();
-        Ok(matrix(
-            name,
-            &self.systems,
-            &cells,
-            "0/0/0",
-            "Counts are removals/modifications/additions.",
-        ))
+        Ok(draft_overview(name, self))
     }
+}
+
+fn draft_overview(name: &str, draft: &Draft) -> String {
+    if draft.systems.is_empty() {
+        return format!("{name}\nNo systems in this draft.\n");
+    }
+    if draft.changes.is_empty() {
+        return format!("{name}\nNo proposed changes.\n");
+    }
+
+    let mut changes: Vec<_> = draft.changes.iter().collect();
+    changes.sort_unstable_by_key(|c| (&c.pair, c.kind, c.id));
+
+    let mut table = Table::new();
+    let width = terminal_size_of(std::io::stdout()).map_or(100, |(width, _)| width.0);
+    table
+        .load_style(NOTHING)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_width(width)
+        .set_header(["System A", "System B", "Kind", "ID", "Proposed change"]);
+    for column in table.column_iter_mut() {
+        column.set_padding((0, 2));
+    }
+    for change in changes {
+        let [a, b] = &change.pair;
+        let kind = match change.kind {
+            Kind::Removal => "removal",
+            Kind::Modification => "modification",
+            Kind::Addition => "addition",
+        };
+        table.add_row([a, b, kind, &format!("c{}", change.id), &change.text]);
+    }
+    format!("{name}\n{}\n", table.trim_fmt())
 }
 
 impl ShowMatrix for Observation {
@@ -67,25 +82,7 @@ impl ShowMatrix for Observation {
             return Ok(output);
         }
 
-        if self.systems.is_empty() {
-            return Ok(format!("{name}\nNo systems in this observation.\n"));
-        }
-        let mut counts = BTreeMap::<(&str, &str), usize>::new();
-        for connection in &self.connections {
-            let [a, b] = &connection.pair;
-            *counts.entry((a, b)).or_default() += 1;
-        }
-        let cells = counts
-            .into_iter()
-            .map(|(pair, count)| (pair, count.to_string()))
-            .collect();
-        Ok(matrix(
-            name,
-            &self.systems,
-            &cells,
-            "0",
-            "Counts are recorded connections.",
-        ))
+        Ok(observation_matrix(name, self))
     }
 }
 
@@ -104,19 +101,23 @@ fn write_entries<'a>(
     }
 }
 
-fn matrix(
-    name: &str,
-    systems: &BTreeSet<String>,
-    cells: &BTreeMap<(&str, &str), String>,
-    empty_cell: &str,
-    legend: &str,
-) -> String {
-    let mut widths: BTreeMap<_, _> = systems
-        .iter()
-        .map(|s| (s.as_str(), s.len().max(empty_cell.len())))
-        .collect();
-    for ((_, b), label) in cells {
-        widths.entry(b).and_modify(|w| *w = (*w).max(label.len()));
+fn observation_matrix(name: &str, observation: &Observation) -> String {
+    let systems = &observation.systems;
+    if systems.is_empty() {
+        return format!("{name}\nNo systems in this observation.\n");
+    }
+
+    let mut counts = BTreeMap::<(&str, &str), usize>::new();
+    for connection in &observation.connections {
+        let [a, b] = &connection.pair;
+        *counts.entry((a, b)).or_default() += 1;
+    }
+
+    let mut widths: BTreeMap<_, _> = systems.iter().map(|s| (s.as_str(), s.len())).collect();
+    for ((_, b), count) in &counts {
+        widths
+            .entry(b)
+            .and_modify(|w| *w = (*w).max(count.to_string().len()));
     }
 
     let row_width = systems
@@ -133,15 +134,15 @@ fn matrix(
     for a in systems {
         write!(output, "{a:<row_width$}").unwrap();
         for (&b, width) in &widths {
-            let label = if a.as_str() > b {
-                "."
+            if a.as_str() > b {
+                write!(output, "  {:>width$}", ".").unwrap();
             } else {
-                cells.get(&(a, b)).map_or(empty_cell, String::as_str)
-            };
-            write!(output, "  {label:>width$}").unwrap();
+                let count = counts.get(&(a, b)).copied().unwrap_or_default();
+                write!(output, "  {count:>width$}").unwrap();
+            }
         }
         output.push('\n');
     }
-    writeln!(output, "\n{legend} A dot marks a mirrored pair.").unwrap();
+    output.push_str("\nCounts are recorded connections. A dot marks a mirrored pair.\n");
     output
 }

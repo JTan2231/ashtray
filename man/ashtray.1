@@ -84,11 +84,13 @@ and the statement in
 .It Cm draft list
 List all your draft names.
 .It Cm draft show Ar draft Op Fl -pair Ar first second
-Show the ASCII matrix.
-Each count gives the number of recorded entries for one pair and kind.
-Read the three counts in removal/modification/addition order.
-The diagonal holds changes within each system.
-A dot marks the other half of a pair already shown above the diagonal.
+Show one table row for each proposed change.
+Each row gives both system names, the kind, the change ID, and the full
+statement.
+Long statements continue in the same column.
+The table groups rows by system pair in ascending name order.
+Within each pair, removals come first, then modifications, then additions.
+Within each kind, rows follow numeric ID order.
 .Pp
 Use
 .Fl -pair
@@ -267,12 +269,17 @@ ashtray change add billing payments ledger removal \e
   "Retire the export"
 .Ed
 .Pp
-Show the matrix.
-The cell for ledger and payments contains
-.Li 1/0/0 .
-Inspect the same pair with the names in reverse order.
+Show the proposed changes.
 .Bd -literal -offset indent
 ashtray draft show billing
+
+billing
+System A  System B  Kind     ID  Proposed change
+ledger    payments  removal  c1  Retire the export
+.Ed
+.Pp
+Inspect the same pair in detail.
+.Bd -literal -offset indent
 ashtray draft show billing --pair ledger payments
 .Ed
 .Pp

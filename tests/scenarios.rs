@@ -67,7 +67,15 @@ fn manage_a_draft_across_working_directories() {
     let user = Session::new();
     let project = tempdir().unwrap();
     user.run_from(project.path(), &["draft", "create", "billing"]);
+    assert_eq!(
+        user.run(&["draft", "show", "billing"]),
+        "billing\nNo systems in this draft.\n"
+    );
     user.run_from(project.path(), &["system", "add", "billing", "ledger"]);
+    assert_eq!(
+        user.run(&["draft", "show", "billing"]),
+        "billing\nNo proposed changes.\n"
+    );
 
     assert_eq!(user.run(&["draft", "list"]), "billing\n");
     user.run(&["draft", "rename", "billing", "invoicing"]);
@@ -121,6 +129,14 @@ fn replace_a_proposal_and_continue_from_its_supplied_change_id() {
         "Record refunds",
     ]);
     assert_eq!(next, "c12\n");
+    let overview = user.run(&["draft", "show", "billing"]);
+    assert!(
+        overview.ends_with(concat!(
+            "ledger    ledger    addition  c7   Record payments\n",
+            "ledger    ledger    addition  c12  Record refunds\n",
+        )),
+        "{overview}"
+    );
 }
 
 #[test]
@@ -170,14 +186,14 @@ fn review_cross_system_and_local_changes_after_renaming_a_system() {
     for system in ["api", "ledger"] {
         user.run(&["system", "add", "billing", system]);
     }
-    let removal = user.run(&[
+    user.run(&[
         "change",
         "add",
         "billing",
         "ledger",
         "api",
-        "removal",
-        "Retire CSV",
+        "modification",
+        "Send the currency",
     ]);
     let addition = user.run(&[
         "change",
@@ -188,17 +204,27 @@ fn review_cross_system_and_local_changes_after_renaming_a_system() {
         "addition",
         "Add receipts",
     ]);
+    let removal = user.run(&[
+        "change",
+        "add",
+        "billing",
+        "api",
+        "ledger",
+        "removal",
+        "Retire CSV",
+    ]);
     user.run(&["system", "rename", "billing", "api", "payments"]);
 
-    let matrix = user.run(&["draft", "show", "billing"]);
-    let mut rows = matrix.lines().map(str::split_whitespace);
-    for expected in [
-        ["billing", "ledger", "payments"],
-        ["ledger", "0/0/0", "1/0/0"],
-        ["payments", ".", "0/0/1"],
-    ] {
-        assert!(rows.next().unwrap().eq(expected), "{matrix}");
-    }
+    assert_eq!(
+        user.run(&["draft", "show", "billing"]),
+        concat!(
+            "billing\n",
+            "System A  System B  Kind          ID  Proposed change\n",
+            "ledger    payments  removal       c3  Retire CSV\n",
+            "ledger    payments  modification  c1  Send the currency\n",
+            "payments  payments  addition      c2  Add receipts\n",
+        )
+    );
     let pair = user.run(&["draft", "show", "billing", "--pair", "payments", "ledger"]);
     assert_eq!(
         pair,
@@ -239,6 +265,7 @@ fn revise_a_change_to_remove_a_system_from_the_proposal() {
         "{diagnostic}"
     );
 
+    let statement = "Include the currency in each ledger record so the billing team can reconcile payments in the original currency.";
     user.run(&[
         "change",
         "edit",
@@ -250,16 +277,24 @@ fn revise_a_change_to_remove_a_system_from_the_proposal() {
         "--kind",
         "modification",
         "--text",
-        "Include currency in ledger records",
+        statement,
     ]);
     user.run(&["system", "delete", "billing", "exporter"]);
     assert_eq!(user.run(&["system", "list", "billing"]), "ledger\n");
     let details = user.run(&["draft", "show", "billing", "--pair", "ledger", "ledger"]);
     assert!(
-        details.contains(&format!(
-            "Modifications\n  {id}  Include currency in ledger records\n"
-        )),
+        details.contains(&format!("Modifications\n  {id}  {statement}\n")),
         "{details}"
+    );
+    let overview = user.run(&["draft", "show", "billing"]);
+    assert_eq!(
+        overview,
+        concat!(
+            "billing\n",
+            "System A  System B  Kind          ID  Proposed change\n",
+            "ledger    ledger    modification  c1  Include the currency in each ledger record so the billing\n",
+            "                                      team can reconcile payments in the original currency.\n",
+        )
     );
 }
 
@@ -292,13 +327,20 @@ fn two_terminals_can_add_changes_to_the_same_draft() {
     let details = user.run(&[
         "draft", "show", "checkout", "--pair", "payments", "payments",
     ]);
+    let overview = user.run(&["draft", "show", "checkout"]);
     for (id, statement) in ids.iter().zip(statements) {
         assert!(
             details.contains(&format!("  {}  {statement}\n", id.trim())),
             "{details}"
         );
+        assert!(
+            overview.contains(&format!(
+                "payments  payments  modification  {}  {statement}\n",
+                id.trim()
+            )),
+            "{overview}"
+        );
     }
-    assert!(user.run(&["draft", "show", "checkout"]).contains("0/2/0"));
 
     user.run(&["change", "delete", "checkout", "c2"]);
     let next = user.run(&[
