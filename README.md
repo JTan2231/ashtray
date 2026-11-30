@@ -21,6 +21,13 @@ install -m 644 man/ashtray.1 ~/.local/share/man/man1/ashtray.1
 man -M ~/.local/share/man ashtray
 ```
 
+## Tests
+
+Run `cargo test --locked` to exercise the built `ashtray` command. Every test
+must follow a user scenario in its own temporary home, issuing CLI commands
+and checking their output and exit status. Add scenarios to
+[`tests/scenarios.rs`](tests/scenarios.rs).
+
 ## CI
 
 CI uses Telete, Git, jq, rsync, and the pinned Rust toolchain on macOS.

@@ -27,7 +27,7 @@ host=$(rustc --print host-tuple)
 if "$run_checks"; then
     cargo fmt --all --check
     cargo clippy --locked --release --target "$host" --all-targets -- -D warnings -D clippy::pedantic
-    cargo test --locked --release --target "$host" --all-targets
+    cargo test --locked --release --target "$host" --test scenarios
 fi
 
 if [ -n "$output" ]; then

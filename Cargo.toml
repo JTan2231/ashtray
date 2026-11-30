@@ -4,6 +4,16 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Plan system changes in an undirected proposal matrix"
+autotests = false
+
+[[bin]]
+name = "ashtray"
+path = "src/main.rs"
+test = false
+
+[[test]]
+name = "scenarios"
+path = "tests/scenarios.rs"
 
 [dependencies]
 anyhow = "1"
