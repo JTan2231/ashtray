@@ -6,7 +6,6 @@ reasoning to fall short in an otherwise well-formed chat message.
 
 Ashtray is an attempt to structure change proposals to make it clear to both
 parties what is changing, where, and what might be missing.
-Use an observation to record how systems connect today.
 
 ## Install
 
