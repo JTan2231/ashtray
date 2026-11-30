@@ -2,6 +2,15 @@
   "repo": "..",
   "state": "../.telete",
   "check": { "program": "ci/check.sh" },
+  "batch": {
+    "target": "ashtray-local",
+    "base": "master",
+    "compose": {
+      "program": "/bin/sh",
+      "args": ["-ec", "source_commit=$(jq -er '.source.submitted_commit' \"$TELETE_CONTEXT\"); script=$(git show \"$source_commit:ci/compose.sh\"); exec /bin/sh -c \"$script\""]
+    },
+    "check": { "program": "ci/check.sh" }
+  },
   "prepare": { "program": "ci/check.sh", "args": ["prepare"] },
   "integration": { "branch": "master" },
   "deploy": { "program": "ci/install.sh" }
