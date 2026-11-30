@@ -88,6 +88,19 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_json(&self, name: &str, json: &str) -> Result<()> {
+        let path = self.path(name)?;
+        let draft: Draft = serde_json::from_str(json).context("read draft JSON")?;
+        draft
+            .validate()
+            .with_context(|| format!("invalid draft '{name}'"))?;
+        let _lock = self.write_lock()?;
+        self.prepare_file(|file| file.write_all(json.as_bytes()).context("write the draft"))?
+            .persist(path)
+            .with_context(|| format!("save draft '{name}'"))?;
+        Ok(())
+    }
+
     pub fn load(&self, name: &str) -> Result<Draft> {
         let path = self.path(name)?;
         let file = match File::open(&path) {
@@ -113,18 +126,22 @@ impl Store {
         Ok(result)
     }
 
-    // The temporary file lives beside its destination so the rename is atomic.
     fn prepare(&self, draft: &Draft) -> Result<NamedTempFile> {
         draft.validate()?;
-        let mut file = NamedTempFile::new_in(&self.directory).context("create a draft file")?;
-        {
-            let mut writer = BufWriter::new(&mut file);
+        self.prepare_file(|file| {
+            let mut writer = BufWriter::new(file);
             serde_json::to_writer_pretty(&mut writer, draft).context("write the draft")?;
             writer
                 .write_all(b"\n")
                 .context("finish writing the draft")?;
-            writer.flush().context("flush the draft file")?;
-        }
+            writer.flush().context("flush the draft file")
+        })
+    }
+
+    // The temporary file lives beside its destination so the rename is atomic.
+    fn prepare_file(&self, write: impl FnOnce(&mut File) -> Result<()>) -> Result<NamedTempFile> {
+        let mut file = NamedTempFile::new_in(&self.directory).context("create a draft file")?;
+        write(file.as_file_mut())?;
         file.as_file().sync_all().context("sync the draft file")?;
         Ok(file)
     }

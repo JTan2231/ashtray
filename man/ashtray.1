@@ -45,6 +45,34 @@ after a command to read its usage.
 .Bl -tag -width Ds
 .It Cm draft create Ar draft
 Create an empty draft with an unused name.
+.It Cm draft set Ar draft Fl -json Ar json
+Create or replace the named draft with a complete save file.
+Pass the JSON as one shell argument, or use
+.Li -
+to read it from standard input.
+The command checks the supplied draft and writes its JSON as supplied.
+A valid replacement can restore a damaged draft.
+If the input is invalid, the command keeps the existing file.
+.Pp
+Supply the arrays
+.Li systems
+and
+.Li changes
+and the positive integer
+.Li next_change_id .
+Give each change a unique positive integer
+.Li id
+below
+.Li next_change_id .
+For its
+.Li pair ,
+list two names from
+.Li systems
+in ascending order.
+Supply the change kind in
+.Li kind
+and the statement in
+.Li text .
 .It Cm draft list
 List all your draft names.
 .It Cm draft show Ar draft Op Fl -pair Ar first second
@@ -86,11 +114,15 @@ Then repeat the system deletion.
 .It Cm change add Ar draft first second kind text
 Record a statement for two systems in the draft.
 Use one shell argument for the statement.
-The command prints the new change ID.
-IDs start at
-.Li c1
-in each draft and increase with each new entry.
-Each ID belongs to a single entry for the lifetime of the draft.
+The command uses
+.Li next_change_id
+for the new entry, increases the number by one, and prints the ID with a
+.Li c
+prefix.
+The first ID after
+.Cm draft create
+is
+.Li c1 .
 .It Xo
 .Cm change edit Ar draft id
 .Op Fl -text Ar text
@@ -114,7 +146,7 @@ Include at least one non-whitespace character and omit control characters.
 .Bl -tag -width Ds
 .It Pa ~/.ashtray/ Ns Ar draft Ns Pa .json
 The saved proposal for the named draft.
-Each edit reads the current draft and saves the complete file.
+Each edit saves the complete file.
 Concurrent edits take turns writing.
 To recover a deleted draft, restore its JSON file from a backup.
 .El
@@ -162,4 +194,22 @@ Revise the first entry to describe a modification.
 .Bd -literal -offset indent
 ashtray change edit billing c1 --kind modification \e
   --text "Add a currency field to the export"
+.Ed
+.Pp
+Replace the billing draft with one entry for the ledger system.
+The entry has ID
+.Li c4 .
+The next addition will have ID
+.Li c8 .
+.Bd -literal -offset indent
+ashtray draft set billing --json - <<'JSON'
+{
+  "systems": ["ledger"],
+  "changes": [
+    {"id": 4, "pair": ["ledger", "ledger"],
+     "kind": "addition", "text": "Record the currency"}
+  ],
+  "next_change_id": 8
+}
+JSON
 .Ed

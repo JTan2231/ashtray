@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -69,6 +70,86 @@ fn manage_a_draft_across_working_directories() {
     );
     user.run_from(project.path(), &["draft", "delete", "invoicing"]);
     assert_eq!(user.run(&["draft", "list"]), "");
+}
+
+#[test]
+fn replace_a_proposal_and_continue_from_its_supplied_change_id() {
+    let user = Session::new();
+    let original = r#"{
+  "systems": ["api"],
+  "changes": [{"id": 25, "pair": ["api", "api"], "kind": "removal", "text": "Retire CSV"}],
+  "next_change_id": 26
+}"#;
+    assert_eq!(
+        user.run(&["draft", "set", "billing", "--json", original]),
+        ""
+    );
+    assert_eq!(user.run(&["draft", "list"]), "billing\n");
+
+    let replacement = r#"{
+  "next_change_id": 12,
+  "systems": ["ledger"],
+  "changes": [{"id": 7, "pair": ["ledger", "ledger"], "kind": "addition", "text": "Record payments"}]
+}"#;
+    assert_eq!(
+        user.run(&["draft", "set", "billing", "--json", replacement]),
+        ""
+    );
+    let save = user.home.path().join(".ashtray/billing.json");
+    assert_eq!(fs::read_to_string(save).unwrap(), replacement);
+    assert_eq!(user.run(&["system", "list", "billing"]), "ledger\n");
+    let pair = user.run(&["draft", "show", "billing", "--pair", "ledger", "ledger"]);
+    assert!(pair.contains("  c7  Record payments\n"), "{pair}");
+    let next = user.run(&[
+        "change",
+        "add",
+        "billing",
+        "ledger",
+        "ledger",
+        "addition",
+        "Record refunds",
+    ]);
+    assert_eq!(next, "c12\n");
+}
+
+#[test]
+fn restore_a_damaged_draft_from_standard_input() {
+    let user = Session::new();
+    user.run(&["draft", "create", "billing"]);
+    let save = user.home.path().join(".ashtray/billing.json");
+    fs::write(&save, b"{").unwrap();
+
+    let replacement = "{\"systems\":[\"ledger\"],\"changes\":[],\"next_change_id\":1}\n";
+    let backup = user.home.path().join("backup.json");
+    fs::write(&backup, replacement).unwrap();
+    let output = user
+        .command()
+        .args(["draft", "set", "billing", "--json", "-"])
+        .stdin(fs::File::open(backup).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(stdout(output), "");
+    assert_eq!(fs::read_to_string(save).unwrap(), replacement);
+    assert_eq!(user.run(&["system", "list", "billing"]), "ledger\n");
+}
+
+#[test]
+fn keep_the_saved_proposal_when_a_replacement_is_invalid() {
+    let user = Session::new();
+    user.run(&["draft", "create", "billing"]);
+    user.run(&["system", "add", "billing", "ledger"]);
+    let save = user.home.path().join(".ashtray/billing.json");
+    let original = fs::read(&save).unwrap();
+
+    for invalid in [
+        "{",
+        r#"{"systems":[],"changes":[]}"#,
+        r#"{"systems":[],"changes":[],"next_change_id":0}"#,
+    ] {
+        let diagnostic = user.reject(&["draft", "set", "billing", "--json", invalid]);
+        assert!(!diagnostic.is_empty());
+        assert_eq!(fs::read(&save).unwrap(), original);
+    }
 }
 
 #[test]

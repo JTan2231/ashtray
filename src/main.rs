@@ -5,7 +5,7 @@ mod view;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{ArgAction, ArgGroup, Parser, Subcommand};
 use model::Kind;
 use store::Store;
@@ -34,6 +34,13 @@ enum Command {
 enum DraftCommand {
     /// Create an empty draft.
     Create { name: String },
+    /// Create or overwrite a draft with its complete saved JSON.
+    Set {
+        name: String,
+        /// Supply the draft JSON, or use - to read from standard input.
+        #[arg(long)]
+        json: String,
+    },
     /// List draft names.
     List,
     /// Show the matrix, or read the changes for one system pair.
@@ -99,6 +106,14 @@ fn run(command: Command, out: &mut impl Write) -> Result<()> {
     match command {
         Command::Draft(command) => match command {
             DraftCommand::Create { name } => store.create(&name)?,
+            DraftCommand::Set { name, json } => {
+                let json = if json == "-" {
+                    io::read_to_string(io::stdin().lock()).context("read draft JSON from stdin")?
+                } else {
+                    json
+                };
+                store.set_json(&name, &json)?;
+            }
             DraftCommand::List => {
                 for name in store.list()? {
                     writeln!(out, "{name}")?;
