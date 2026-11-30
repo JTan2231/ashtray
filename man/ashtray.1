@@ -1,0 +1,165 @@
+.Dd November 30, 2026
+.Dt ASHTRAY 1
+.Os
+.Sh NAME
+.Nm ashtray
+.Nd draft system changes in a matrix
+.Sh SYNOPSIS
+.Nm
+.Cm draft
+.Ar command
+.Op Ar argument ...
+.Nm
+.Cm system
+.Ar command
+.Op Ar argument ...
+.Nm
+.Cm change
+.Ar command
+.Op Ar argument ...
+.Nm
+.Fl -help | -version
+.Sh DESCRIPTION
+.Nm
+records one change proposal per draft.
+Each draft has its own set of systems.
+Each change entry identifies two systems, a kind, and a statement.
+The supported kinds are
+.Cm removal ,
+.Cm modification ,
+and
+.Cm addition .
+You can work with your drafts from any directory.
+.Pp
+The two system axes share the same names.
+A pair identifies one cell in each of the three kinds.
+Either order of the pair selects the same entries.
+Use the same system twice for a change within that system.
+A cell can contain multiple entries.
+.Pp
+Use
+.Fl -help
+after a command to read its usage.
+.Sh COMMANDS
+.Ss Drafts
+.Bl -tag -width Ds
+.It Cm draft create Ar draft
+Create an empty draft with an unused name.
+.It Cm draft list
+List all your draft names.
+.It Cm draft show Ar draft Op Fl -pair Ar first second
+Show the ASCII matrix.
+Each count gives the number of recorded entries for one pair and kind.
+Read the three counts in removal/modification/addition order.
+The diagonal holds changes within each system.
+A dot marks the other half of a pair already shown above the diagonal.
+.Pp
+Use
+.Fl -pair
+to read the IDs and statements for one pair, grouped by kind.
+.It Cm draft rename Ar draft new-name
+Give the draft an unused name.
+Use the new name for subsequent commands.
+.It Cm draft delete Ar draft
+Delete the draft, its system list, and all its entries.
+.El
+.Ss Systems
+.Bl -tag -width Ds
+.It Cm system add Ar draft system
+Add a system with an unused name to both axes.
+.It Cm system list Ar draft
+List the systems in the draft.
+.It Cm system rename Ar draft system new-name
+Give the system an unused name.
+Its entries follow it to the new name.
+.It Cm system delete Ar draft system
+Remove a system that has no entries.
+If a change still uses the system, move the entry with
+.Cm change edit
+.Fl -pair
+or withdraw it with
+.Cm change delete .
+Then repeat the system deletion.
+.El
+.Ss Changes
+.Bl -tag -width Ds
+.It Cm change add Ar draft first second kind text
+Record a statement for two systems in the draft.
+Use one shell argument for the statement.
+The command prints the new change ID.
+IDs start at
+.Li c1
+in each draft and increase with each new entry.
+Each ID belongs to a single entry for the lifetime of the draft.
+.It Xo
+.Cm change edit Ar draft id
+.Op Fl -text Ar text
+.Op Fl -kind Ar kind
+.Op Fl -pair Ar first second
+.Xc
+Update the fields you specify.
+Supply at least one option.
+The entry keeps its ID when its statement, kind, or pair changes.
+.It Cm change delete Ar draft id
+Withdraw the entry from the proposal.
+.El
+.Ss Names and statements
+Use 1 to 64 ASCII characters for a draft or system name.
+Start with a lowercase letter or a digit.
+Use lowercase letters, digits, hyphens, or underscores for the rest.
+.Pp
+Write each statement on one line.
+Include at least one non-whitespace character and omit control characters.
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa ~/.ashtray/ Ns Ar draft Ns Pa .json
+The saved proposal for the named draft.
+Each edit reads the current draft and saves the complete file.
+Concurrent edits take turns writing.
+To recover a deleted draft, restore its JSON file from a backup.
+.El
+.Pp
+To bring a draft from an older project into your store, copy its JSON file
+from the project's
+.Pa .ashtray/
+directory into
+.Pa ~/.ashtray/ .
+If the draft name is already in use, give the copy an unused draft name
+with the same
+.Pa .json
+extension.
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It Sy 0
+The command succeeded.
+.It Sy 1
+The requested operation failed.
+Read the diagnostic, correct the cause, and retry the command.
+.It Sy 2
+The command line has invalid syntax.
+Read the usage for the command.
+.El
+.Sh EXAMPLES
+Create a draft and record a proposed removal between two systems.
+.Bd -literal -offset indent
+ashtray draft create billing
+ashtray system add billing ledger
+ashtray system add billing payments
+ashtray change add billing payments ledger removal \e
+  "Retire the export"
+.Ed
+.Pp
+Show the matrix.
+The cell for ledger and payments contains
+.Li 1/0/0 .
+Inspect the same pair with the names in reverse order.
+.Bd -literal -offset indent
+ashtray draft show billing
+ashtray draft show billing --pair ledger payments
+.Ed
+.Pp
+Revise the first entry to describe a modification.
+.Bd -literal -offset indent
+ashtray change edit billing c1 --kind modification \e
+  --text "Add a currency field to the export"
+.Ed
