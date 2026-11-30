@@ -6,7 +6,8 @@ Drafts are saved in `~/.ashtray/` and are available from any working directory.
 
 ## Install
 
-Use Rust 1.89 or later. Build and install the command from the repository root.
+Ashtray supports Rust 1.89 or later. With rustup, this checkout selects the
+toolchain in `rust-toolchain.toml`. Build and install from the repository root.
 
 ```sh
 cargo install --locked --path .
@@ -19,6 +20,29 @@ mkdir -p ~/.local/share/man/man1
 install -m 644 man/ashtray.1 ~/.local/share/man/man1/ashtray.1
 man -M ~/.local/share/man ashtray
 ```
+
+## CI
+
+CI uses Telete, Git, jq, rsync, and the pinned Rust toolchain on macOS.
+Submit a committed revision (the default is `HEAD`) and follow it through
+installation.
+
+```sh
+./ci.sh submit --follow
+./ci.sh status
+```
+
+Telete runs rustfmt, Clippy, and the tests, then integrates into local
+`master` and installs the release binary and manual under `~/.local`.
+Set `ASHTRAY_PREFIX` before starting the worker to choose another prefix.
+If integration combines changes from both branches, CI checks the combined
+source before installation.
+
+All jobs for this clone share a build directory under `ashtray-ci/` in the
+Git common directory. CI compares source files by content so unchanged files
+keep their timestamps across Telete checkouts. The integration tests build
+the release CLI, and deployment installs the prepared binary. Tests still run
+on every submission.
 
 ## Documentation
 

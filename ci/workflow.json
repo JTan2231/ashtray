@@ -1,0 +1,8 @@
+{
+  "repo": "..",
+  "state": "../.telete",
+  "check": { "program": "ci/check.sh" },
+  "prepare": { "program": "ci/check.sh", "args": ["prepare"] },
+  "integration": { "branch": "master" },
+  "deploy": { "program": "ci/install.sh" }
+}

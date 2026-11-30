@@ -114,7 +114,7 @@ impl Draft {
         for change in &mut self.changes {
             for system in &mut change.pair {
                 if system == old {
-                    *system = new.to_owned();
+                    new.clone_into(system);
                 }
             }
             change.pair.sort_unstable();
@@ -182,7 +182,7 @@ impl Draft {
         let change = &mut self.changes[index];
         if let Some(text) = text {
             validate_text(text)?;
-            change.text = text.to_owned();
+            text.clone_into(&mut change.text);
         }
         if let Some(kind) = kind {
             change.kind = kind;
