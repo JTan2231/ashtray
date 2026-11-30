@@ -8,6 +8,17 @@ use crate::model::{Draft, Kind, Matrix, Observation};
 
 pub trait ShowMatrix: Matrix {
     fn show(&self, name: &str, pair: Option<(&str, &str)>) -> Result<String>;
+    fn entry_table(&self, include: impl Fn(&str) -> bool) -> Option<Table>;
+
+    fn overview(&self, name: &str, empty: &str) -> String {
+        if self.systems().is_empty() {
+            return format!("{name}\nNo systems in this {}.\n", Self::NAME);
+        }
+        let body = self
+            .entry_table(|_| true)
+            .map_or_else(|| empty.to_owned(), |table| table.trim_fmt());
+        format!("{name}\n{body}\n")
+    }
 }
 
 impl ShowMatrix for Draft {
@@ -30,32 +41,28 @@ impl ShowMatrix for Draft {
             return Ok(output);
         }
 
-        Ok(draft_overview(name, self))
-    }
-}
-
-fn draft_overview(name: &str, draft: &Draft) -> String {
-    if draft.systems.is_empty() {
-        return format!("{name}\nNo systems in this draft.\n");
-    }
-    if draft.changes.is_empty() {
-        return format!("{name}\nNo proposed changes.\n");
+        Ok(self.overview(name, "No proposed changes."))
     }
 
-    let mut changes: Vec<_> = draft.changes.iter().collect();
-    changes.sort_unstable_by_key(|c| (&c.pair, c.kind, c.id));
+    fn entry_table(&self, include: impl Fn(&str) -> bool) -> Option<Table> {
+        let mut changes: Vec<_> = self.changes.iter().filter(|c| include(&c.text)).collect();
+        if changes.is_empty() {
+            return None;
+        }
+        changes.sort_unstable_by_key(|c| (&c.pair, c.kind, c.id));
 
-    let mut table = overview_table(&["System A", "System B", "Kind", "ID", "Proposed change"]);
-    for change in changes {
-        let [a, b] = &change.pair;
-        let kind = match change.kind {
-            Kind::Removal => "removal",
-            Kind::Modification => "modification",
-            Kind::Addition => "addition",
-        };
-        table.add_row([a, b, kind, &format!("c{}", change.id), &change.text]);
+        let mut table = overview_table(&["System A", "System B", "Kind", "ID", "Proposed change"]);
+        for change in changes {
+            let [a, b] = &change.pair;
+            let kind = match change.kind {
+                Kind::Removal => "removal",
+                Kind::Modification => "modification",
+                Kind::Addition => "addition",
+            };
+            table.add_row([a, b, kind, &format!("c{}", change.id), &change.text]);
+        }
+        Some(table)
     }
-    format!("{name}\n{}\n", table.trim_fmt())
 }
 
 impl ShowMatrix for Observation {
@@ -72,7 +79,31 @@ impl ShowMatrix for Observation {
             return Ok(output);
         }
 
-        Ok(observation_overview(name, self))
+        Ok(self.overview(name, "No recorded connections."))
+    }
+
+    fn entry_table(&self, include: impl Fn(&str) -> bool) -> Option<Table> {
+        let mut connections: Vec<_> = self
+            .connections
+            .iter()
+            .filter(|c| include(&c.description))
+            .collect();
+        if connections.is_empty() {
+            return None;
+        }
+        connections.sort_unstable_by_key(|c| (&c.pair, c.id));
+
+        let mut table = overview_table(&["System A", "System B", "ID", "Description"]);
+        for connection in connections {
+            let [a, b] = &connection.pair;
+            table.add_row([
+                a,
+                b,
+                &format!("c{}", connection.id),
+                &connection.description,
+            ]);
+        }
+        Some(table)
     }
 }
 
@@ -89,30 +120,6 @@ fn write_entries<'a>(
     for (id, text) in entries {
         writeln!(output, "  c{id}  {text}").unwrap();
     }
-}
-
-fn observation_overview(name: &str, observation: &Observation) -> String {
-    if observation.systems.is_empty() {
-        return format!("{name}\nNo systems in this observation.\n");
-    }
-    if observation.connections.is_empty() {
-        return format!("{name}\nNo recorded connections.\n");
-    }
-
-    let mut connections: Vec<_> = observation.connections.iter().collect();
-    connections.sort_unstable_by_key(|c| (&c.pair, c.id));
-
-    let mut table = overview_table(&["System A", "System B", "ID", "Description"]);
-    for connection in connections {
-        let [a, b] = &connection.pair;
-        table.add_row([
-            a,
-            b,
-            &format!("c{}", connection.id),
-            &connection.description,
-        ]);
-    }
-    format!("{name}\n{}\n", table.trim_fmt())
 }
 
 fn overview_table(headers: &[&str]) -> Table {

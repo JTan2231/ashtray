@@ -22,6 +22,11 @@
 .Ar command
 .Op Ar argument ...
 .Nm
+.Cm search
+.Op Fl -title Ar text
+.Op Fl -edge Ar text
+.Op Fl -regex
+.Nm
 .Fl -help | -version
 .Sh DESCRIPTION
 .Nm
@@ -49,6 +54,44 @@ Use
 .Fl -help
 after a command to read its usage.
 .Sh COMMANDS
+.Ss Search
+.Cm search
+lists each saved draft and observation, including empty records.
+Each line gives the record type and name.
+Records follow ascending name order.
+A draft comes before an observation with the same name.
+Each search reads the current local store.
+.Pp
+Use
+.Fl -title
+to match part of a saved name.
+Use
+.Fl -edge
+to match text in a draft change statement or an observation connection
+description.
+Combine the options to search entries in records whose names match.
+.Pp
+Both options match literal text and ignore case by default.
+Use
+.Fl -regex
+to treat each supplied pattern as a case-insensitive Rust regular expression.
+Search matches the full field before it wraps text for display.
+.Pp
+For an edge search, each group of matches starts with the record type and name.
+The rows have the same fields and order as
+.Cm draft show
+or
+.Cm observation show .
+Use the record type, name, and endpoint pair with the corresponding
+.Cm show
+command to read nearby entries.
+.Pp
+A complete search with zero matches prints
+.Dq "No matches."
+and succeeds.
+An invalid regular expression produces an error.
+If search cannot read a required record or store, it shows available matches,
+identifies the read failure, and reports incomplete results with exit status 1.
 .Ss Drafts
 .Bl -tag -width Ds
 .It Cm draft create Ar draft
@@ -328,5 +371,26 @@ ashtray observation show commerce
 commerce
 System A  System B  ID  Description
 checkout  payments  c1  Checkout sends authorization requests to Payments.
+checkout  payments  c2  Payments sends settlement notices to Checkout.
+.Ed
+.Pp
+Find records with
+.Dq comm
+in their names.
+.Bd -literal -offset indent
+ashtray search --title comm
+
+observation commerce
+.Ed
+.Pp
+Find the whole word
+.Dq settlement
+in entries from records whose names start with
+.Dq comm .
+.Bd -literal -offset indent
+ashtray search --title '^comm' --edge '\ebsettlement\eb' --regex
+
+observation commerce
+System A  System B  ID  Description
 checkout  payments  c2  Payments sends settlement notices to Checkout.
 .Ed

@@ -1,4 +1,5 @@
 mod model;
+mod search;
 mod store;
 mod view;
 
@@ -20,6 +21,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Browse saved drafts and observations, or find matching entries.
+    Search(search::Search),
     /// Manage your proposal drafts.
     #[command(subcommand)]
     Draft(DocumentCommand),
@@ -262,6 +265,7 @@ fn connection(
 
 fn run(command: Command, out: &mut impl Write) -> Result<()> {
     match command {
+        Command::Search(search) => search.run(out),
         Command::Draft(cmd) => document(&Store::<Draft>::open()?, cmd, out),
         Command::System(cmd) => system(&Store::<Draft>::open()?, cmd, out),
         Command::Change(cmd) => change(&Store::open()?, cmd, out),

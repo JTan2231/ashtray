@@ -544,3 +544,158 @@ fn restore_an_observation_and_keep_it_when_a_replacement_is_invalid() {
     ]);
     assert_eq!(next, "c12\n");
 }
+
+#[test]
+fn browse_saved_records_and_find_them_by_part_of_a_name() {
+    let user = Session::new();
+    assert_eq!(user.run(&["search"]), "No matches.\n");
+    user.observation(&["create", "orders"]);
+    user.run(&["draft", "create", "shipping"]);
+    user.run(&["draft", "create", "orders"]);
+    user.observation(&["create", "billing"]);
+
+    assert_eq!(
+        user.run(&["search"]),
+        "observation billing\ndraft orders\nobservation orders\ndraft shipping\n"
+    );
+    assert_eq!(
+        user.run(&["search", "--title", "RDE"]),
+        "draft orders\nobservation orders\n"
+    );
+    user.observation(&["rename", "orders", "dispatch"]);
+    assert_eq!(user.run(&["search", "--title", "rde"]), "draft orders\n");
+    assert_eq!(user.run(&["search", "--title", ".*"]), "No matches.\n");
+}
+
+#[test]
+fn search_statements_and_descriptions_in_their_show_order() {
+    let user = Session::new();
+    let draft = r#"{
+      "systems": ["api", "ledger"],
+      "changes": [
+        {"id": 1, "pair": ["api", "ledger"], "kind": "addition", "text": "Install v1.2"},
+        {"id": 2, "pair": ["api", "ledger"], "kind": "removal", "text": "Retire V1.2"},
+        {"id": 3, "pair": ["api", "ledger"], "kind": "addition", "text": "Install v1x2"}
+      ],
+      "next_change_id": 4
+    }"#;
+    let observation = r#"{
+      "systems": ["api", "ledger"],
+      "connections": [
+        {"id": 10, "pair": ["api", "ledger"], "description": "Receives V1.2"},
+        {"id": 2, "pair": ["api", "ledger"], "description": "Sends v1.2"}
+      ],
+      "next_connection_id": 11
+    }"#;
+    user.run(&["draft", "set", "billing", "--json", draft]);
+    user.observation(&["set", "billing", "--json", observation]);
+
+    let results = user.run(&["search", "--edge", "v1.2"]);
+    assert_eq!(
+        results.split_whitespace().collect::<Vec<_>>().join(" "),
+        concat!(
+            "draft billing System A System B Kind ID Proposed change ",
+            "api ledger removal c2 Retire V1.2 api ledger addition c1 Install v1.2 ",
+            "observation billing System A System B ID Description ",
+            "api ledger c2 Sends v1.2 api ledger c10 Receives V1.2"
+        )
+    );
+    assert_eq!(user.run(&["search", "--edge", "ledger"]), "No matches.\n");
+
+    user.observation(&["rename", "billing", "invoicing"]);
+    let scoped = user.run(&[
+        "search",
+        "--regex",
+        "--title",
+        "^inv.*ING$",
+        "--edge",
+        r"\bSENDS\s+V1\.2$",
+    ]);
+    assert!(scoped.starts_with("observation invoicing\n"), "{scoped}");
+    assert!(scoped.contains("c2  Sends v1.2"), "{scoped}");
+    assert!(!scoped.contains("Receives"), "{scoped}");
+
+    let revised = "The settlement report now includes an audit entry for each receipt sent to the customer after approval.";
+    user.run(&["change", "edit", "billing", "c1", "--text", revised]);
+    let wrapped = user.run(&["search", "--edge", revised]);
+    assert!(
+        wrapped
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .ends_with(revised),
+        "{wrapped}"
+    );
+}
+
+#[test]
+fn read_available_hits_when_one_record_is_damaged() {
+    let user = Session::new();
+    user.run(&["draft", "create", "archive"]);
+    fs::write(user.home.path().join(".ashtray/archive.json"), b"{").unwrap();
+    user.observation(&["create", "billing"]);
+    user.observation(&["system", "add", "billing", "ledger"]);
+    user.observation(&[
+        "connection",
+        "add",
+        "billing",
+        "ledger",
+        "ledger",
+        "Saves receipt",
+    ]);
+
+    let output = user
+        .command()
+        .args(["search", "--edge", "receipt"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let hits = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        hits.contains("observation billing") && hits.contains("Saves receipt"),
+        "{hits}"
+    );
+    let diagnostic = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        diagnostic.contains("archive") && diagnostic.contains("incomplete"),
+        "{diagnostic}"
+    );
+    assert_eq!(
+        user.run(&["search", "--title", "archive"]),
+        "draft archive\n"
+    );
+    assert_eq!(
+        user.run(&["search", "--title", "billing", "--edge", "receipt"]),
+        hits
+    );
+    for field in ["--title", "--edge"] {
+        let diagnostic = user.reject(&["search", "--regex", field, "["]);
+        assert!(diagnostic.contains('['), "{diagnostic}");
+    }
+}
+
+#[test]
+fn browse_restored_records_without_creating_store_locks() {
+    let user = Session::new();
+    let drafts = user.home.path().join(".ashtray");
+    let observations = drafts.join("observations");
+    fs::create_dir_all(&observations).unwrap();
+    fs::write(
+        drafts.join("billing.json"),
+        r#"{"systems":[],"changes":[],"next_change_id":1}"#,
+    )
+    .unwrap();
+    fs::write(
+        observations.join("commerce.json"),
+        r#"{"systems":[],"connections":[],"next_connection_id":1}"#,
+    )
+    .unwrap();
+
+    assert_eq!(
+        user.run(&["search"]),
+        "draft billing\nobservation commerce\n"
+    );
+    for directory in [drafts, observations] {
+        assert!(!directory.join(".lock").try_exists().unwrap());
+    }
+}

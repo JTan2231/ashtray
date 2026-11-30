@@ -49,18 +49,18 @@ impl<D: Matrix> Store<D> {
     }
 
     pub fn list(&self) -> Result<Vec<String>> {
-        let lock = match File::open(self.directory.join(".lock")) {
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                if !self.directory.try_exists()? {
-                    return Ok(Vec::new());
-                }
-                self.open_lock_file()?
+        let _lock = match File::open(self.directory.join(".lock")) {
+            Ok(lock) => {
+                lock.lock_shared().context("lock the store for listing")?;
+                Some(lock)
             }
-            result => result.context("open the store lock")?,
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(e).context("open the store lock"),
         };
-        lock.lock_shared().context("lock the store for listing")?;
-        let entries = fs::read_dir(&self.directory)
-            .with_context(|| format!("list {}", self.directory.display()))?;
+        let entries = match fs::read_dir(&self.directory) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            result => result.with_context(|| format!("list {}", self.directory.display()))?,
+        };
         let mut names = Vec::new();
         for entry in entries {
             let entry = entry.context("read a store directory entry")?;
