@@ -22,3 +22,15 @@ that `ashtray --version` matches the Cargo package version. After integration
 with local `master`, Telete installs the prepared files under `~/.local`.
 To select another prefix, set `ASHTRAY_PREFIX` in the environment that
 starts the Telete worker.
+
+## Codex wakes
+
+For an asynchronous submission from a Codex chat, `./ci.sh submit` saves the
+chat ID and wake command in the Telete job. Telete uses its default interval
+of three minutes. Use a Codex CLI with `queue --resume` and a shared Codex
+app-server daemon. After Telete freezes a batch, wakes go to the release
+leader's chat if the leader has a wake command.
+
+Use `./ci.sh wait JOB` to observe completion or an outcome that needs action,
+or add `--follow` at submission. Telete suspends wakes when work needs manual
+action and stops them at settlement.

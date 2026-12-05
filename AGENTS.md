@@ -25,13 +25,12 @@ worktree. Use the same workflow for changes that affect the build or
 installation, including the installed manual. README and agent-instruction
 edits alone do not require CI.
 
-Record the job ID from the receipt. Use a three-minute heartbeat to check
-`./ci.sh status JOB` once per interval. Keep chat updates to actionable
-failures and the final result. Your heartbeat should be from the built-in
-harness feature, and your turn should end once the heartbeat is set.
+Record the job ID from the receipt. Follow the job as described in
+[Repository CI](ci/README.md#codex-wakes). Keep chat updates to actionable
+failures and the final result.
 For normal submissions, completion means Telete integrated the change into
-local `master` and installed the CLI and manual. Stop the heartbeat at
-completion and check the result for any worktree that needs manual cleanup.
+local `master` and installed the CLI and manual. Check the result for any
+worktree that needs manual cleanup.
 
 ## Validation
 
