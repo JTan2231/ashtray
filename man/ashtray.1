@@ -1,4 +1,4 @@
-.Dd December 4, 2026
+.Dd December 5, 2026
 .Dt ASHTRAY 1
 .Os
 .Sh NAME
@@ -37,7 +37,10 @@
 records one change proposal per draft.
 Each draft has its own systems and named layers.
 All layers use the same systems on both axes.
-Each change entry has a system pair, a kind, a layer, and a statement.
+Each change entry has a system pair, a kind, and a layer.
+Each entry has an objective and can have references.
+The objective states what to change.
+The references give the locations for the change.
 The supported kinds are
 .Cm removal ,
 .Cm modification ,
@@ -76,21 +79,23 @@ Use
 to match part of a saved name.
 Use
 .Fl -edge
-to match text in a draft change statement or an observation connection
-description.
+to match text in a draft change objective, draft change references,
+or observation connection description.
 Combine the options to search entries in records whose names match.
 .Pp
 Both options match literal text and ignore case by default.
 Use
 .Fl -regex
 to treat each supplied pattern as a case-insensitive Rust regular expression.
-Search matches the full field before it wraps text for display.
+Search matches the full text of each field before it wraps text for display.
+For a draft change, a match in either field is sufficient.
 .Pp
 For an edge search, each group of matches starts with the record type and name.
 The rows have the same fields and order as
 .Cm draft show
 or
 .Cm observation show .
+If the references match, they appear below the objective.
 Use the record type, name, and endpoint pair with the corresponding
 .Cm show
 command to read nearby entries.
@@ -144,8 +149,14 @@ and a name from
 .Li layers
 in
 .Li layer .
-Supply the statement in
+Supply the objective as a string in
 .Li text .
+Use the optional
+.Li references
+string for the references.
+A missing
+.Li references
+field has the same meaning as an empty string.
 .Pp
 Older save files omit both the
 .Li layers
@@ -163,10 +174,12 @@ List all your draft names.
 .Op Fl -pair Ar first second
 .Op Fl -layer Ar layer
 .Xc
-Show one table row for each proposed change.
+Show one table row for each proposed change in the overview.
 Each row gives both system names, the kind, the layer, the change ID,
-and the full statement.
-Long statements continue in the same column.
+and the full objective.
+Long objectives continue in the
+.Sy Objective
+column.
 The table groups rows by system pair in ascending name order.
 Within each pair, removals come first, then modifications, then additions.
 Within each kind, rows follow numeric ID order.
@@ -174,6 +187,9 @@ Within each kind, rows follow numeric ID order.
 Use
 .Fl -pair
 to read one pair across its layers, grouped by kind.
+The pair view shows a references block below each objective.
+An empty block shows
+.Dq (none) .
 Use
 .Fl -layer
 to read one layer across all pairs.
@@ -224,10 +240,16 @@ or withdraw them with
 .It Xo
 .Cm change add Ar draft first second kind
 .Op Fl -layer Ar layer
-.Ar text
+.Op Fl -references Ar text
+.Ar objective
 .Xc
-Record a statement for two systems in the draft.
-Use one shell argument for the statement.
+Record a change for two systems in the draft.
+Supply the objective as one shell argument.
+Use
+.Fl -references
+to give the references as a separate shell argument.
+For technical changes, give the system names and file paths.
+For product changes, give the feature names and interface regions.
 In a draft with one layer, the command selects that layer.
 In a draft with two or more layers, supply
 .Fl -layer .
@@ -243,7 +265,8 @@ is
 .Li c1 .
 .It Xo
 .Cm change edit Ar draft id
-.Op Fl -text Ar text
+.Op Fl -objective Ar objective
+.Op Fl -references Ar text
 .Op Fl -kind Ar kind
 .Op Fl -pair Ar first second
 .Op Fl -layer Ar layer
@@ -251,6 +274,16 @@ is
 Update the fields you specify.
 Supply at least one option.
 The ID identifies the entry across the draft and stays the same after an edit.
+.Pp
+Use
+.Fl -objective
+to replace the objective.
+.Fl -text
+is an alias for this option.
+Use
+.Fl -references
+to replace the references, or give it an empty string to clear them.
+Omit the option to keep the saved references.
 .It Cm change delete Ar draft id
 Withdraw the entry from the proposal.
 .El
@@ -337,8 +370,12 @@ Use 1 to 64 ASCII characters for a draft, layer, observation, or system name.
 Start with a lowercase letter or a digit.
 Use lowercase letters, digits, hyphens, or underscores for the rest.
 .Pp
-Write each statement or description on one line.
+Write each objective or observation description on one line.
 Include at least one non-whitespace character and omit control characters.
+Omit Unicode line and paragraph separators.
+.Pp
+Write references as plain text with LF line breaks.
+Omit other control characters and Unicode line and paragraph separators.
 .Sh FILES
 .Bl -tag -width Ds
 .It Pa ~/.ashtray/ Ns Ar draft Ns Pa .json
@@ -386,7 +423,7 @@ Show the proposed changes.
 ashtray draft show billing
 
 billing
-System A  System B  Kind     Layer  ID  Proposed change
+System A  System B  Kind     Layer  ID  Objective
 ledger    payments  removal  main   c1  Retire the export
 .Ed
 .Pp
@@ -398,7 +435,7 @@ ashtray draft show billing --pair ledger payments
 Revise the first entry to describe a modification.
 .Bd -literal -offset indent
 ashtray change edit billing c1 --kind modification \e
-  --text "Add a currency field to the export"
+  --objective "Add a currency field to the export"
 .Ed
 .Pp
 Record a stock hold and its effect on the shopper in one draft.
@@ -409,9 +446,13 @@ ashtray system add stock-hold inventory
 ashtray layer rename stock-hold main technical
 ashtray layer add stock-hold product
 ashtray change add stock-hold checkout inventory addition \e
-  --layer technical "Reserve the last unit for ten minutes."
+  --layer technical \e
+  --references 'inventory/src/reservations.rs
+POST /inventory/reservations' \e
+  "Reserve the last unit for ten minutes."
 ashtray change add stock-hold checkout inventory addition \e
   --layer product \e
+  --references "Checkout > Payment > Reservation banner" \e
   "The shopper has ten minutes to pay for the last unit."
 .Ed
 .Pp
@@ -429,12 +470,27 @@ Modifications
 
 Additions
   technical  c1  Reserve the last unit for ten minutes.
+    References
+      inventory/src/reservations.rs
+      POST /inventory/reservations
   product    c2  The shopper has ten minutes to pay for the last unit.
+    References
+      Checkout > Payment > Reservation banner
 .Ed
 .Pp
 Read the product consequences across all pairs.
 .Bd -literal -offset indent
 ashtray draft show stock-hold --layer product
+.Ed
+.Pp
+Find the draft change with a reference to the reservations file.
+.Bd -literal -offset indent
+ashtray search --title stock-hold --edge 'reservations.rs'
+.Ed
+.Pp
+Clear the references for the technical change.
+.Bd -literal -offset indent
+ashtray change edit stock-hold c1 --references ''
 .Ed
 .Pp
 Replace the billing draft with one entry for the ledger system.
@@ -450,7 +506,8 @@ ashtray draft set billing --json - <<'JSON'
   "changes": [
     {"id": 4, "pair": ["ledger", "ledger"],
      "kind": "addition", "layer": "main",
-     "text": "Record the currency"}
+     "text": "Record the currency",
+     "references": "ledger/src/export.rs"}
   ],
   "next_change_id": 8
 }

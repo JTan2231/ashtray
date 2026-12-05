@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt::Write;
 
 use anyhow::Result;
@@ -33,10 +34,13 @@ impl Draft {
                 (Kind::Modification, "Modifications"),
                 (Kind::Addition, "Additions"),
             ] {
-                let entries = changes
-                    .iter()
-                    .filter(|c| c.kind == kind)
-                    .map(|c| (format!("{:<width$}  c{}", c.layer, c.id), c.text.as_str()));
+                let entries = changes.iter().filter(|c| c.kind == kind).map(|c| {
+                    (
+                        format!("{:<width$}  c{}", c.layer, c.id),
+                        c.objective.as_str(),
+                        Some(c.references.as_str()),
+                    )
+                });
                 write_entries(&mut output, label, entries);
             }
             return Ok(output);
@@ -49,40 +53,54 @@ impl Draft {
         };
         Ok(overview(
             heading(name, None, layer),
-            self.entry_table(in_layer),
+            Self::entry_table(
+                self.changes
+                    .iter()
+                    .filter(|c| in_layer(c))
+                    .map(|c| (c, false)),
+            ),
             empty,
         ))
     }
 
-    pub fn entry_table(&self, include: impl Fn(&Change) -> bool) -> Option<Table> {
-        let mut changes: Vec<_> = self.changes.iter().filter(|c| include(c)).collect();
+    pub fn search_table(&self, matches: impl Fn(&str) -> bool) -> Option<Table> {
+        Self::entry_table(self.changes.iter().filter_map(|change| {
+            let references_match = !change.references.is_empty() && matches(&change.references);
+            (references_match || matches(&change.objective)).then_some((change, references_match))
+        }))
+    }
+
+    fn entry_table<'a>(entries: impl Iterator<Item = (&'a Change, bool)>) -> Option<Table> {
+        let mut changes: Vec<_> = entries.collect();
         if changes.is_empty() {
             return None;
         }
-        changes.sort_unstable_by_key(|c| (&c.pair, c.kind, c.id));
+        changes.sort_unstable_by_key(|(c, _)| (&c.pair, c.kind, c.id));
 
-        let mut table = overview_table(&[
-            "System A",
-            "System B",
-            "Kind",
-            "Layer",
-            "ID",
-            "Proposed change",
-        ]);
-        for change in changes {
+        let mut table =
+            overview_table(&["System A", "System B", "Kind", "Layer", "ID", "Objective"]);
+        for (change, show_references) in changes {
             let [a, b] = &change.pair;
             let kind = match change.kind {
                 Kind::Removal => "removal",
                 Kind::Modification => "modification",
                 Kind::Addition => "addition",
             };
+            let objective = if show_references {
+                Cow::Owned(format!(
+                    "{}\nReferences\n{}",
+                    change.objective, change.references
+                ))
+            } else {
+                Cow::Borrowed(change.objective.as_str())
+            };
             table.add_row([
-                a,
-                b,
+                a.as_str(),
+                b.as_str(),
                 kind,
-                &change.layer,
+                change.layer.as_str(),
                 &format!("c{}", change.id),
-                &change.text,
+                objective.as_ref(),
             ]);
         }
         Some(table)
@@ -98,7 +116,7 @@ impl Observation {
                 .connections
                 .iter()
                 .filter(|c| c.pair == pair)
-                .map(|c| (format!("c{}", c.id), c.description.as_str()));
+                .map(|c| (format!("c{}", c.id), c.description.as_str(), None));
             write_entries(&mut output, "Connections", entries);
             return Ok(output);
         }
@@ -166,14 +184,14 @@ fn overview(mut output: String, table: Option<Table>, empty: &str) -> String {
 fn write_entries<'a>(
     output: &mut String,
     label: &str,
-    entries: impl Iterator<Item = (String, &'a str)>,
+    entries: impl Iterator<Item = (String, &'a str, Option<&'a str>)>,
 ) {
     writeln!(output, "\n{label}").unwrap();
     let mut entries = entries.peekable();
     if entries.peek().is_none() {
         output.push_str("  (none)\n");
     }
-    for (label, text) in entries {
+    for (label, text, references) in entries {
         let prefix = format!("  {label}  ");
         // Leave enough room for a full UTF-8 character on every text line.
         if prefix.len() + 4 > usize::from(MAX_WIDTH) {
@@ -181,6 +199,17 @@ fn write_entries<'a>(
             write_wrapped(output, text, "    ");
         } else {
             write_wrapped(output, text, &prefix);
+        }
+        if let Some(references) = references {
+            output.push_str("    References\n");
+            let references = if references.is_empty() {
+                "(none)"
+            } else {
+                references
+            };
+            for line in references.split('\n') {
+                write_wrapped(output, line, "      ");
+            }
         }
     }
 }

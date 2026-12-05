@@ -135,19 +135,26 @@ enum ChangeCommand {
         system_a: String,
         system_b: String,
         kind: Kind,
-        text: String,
+        /// State the intended change in one line.
+        objective: String,
         /// Select the layer. Required when the draft has multiple layers.
         #[arg(long)]
         layer: Option<String>,
+        /// Record affected locations as plain text with one or more lines.
+        #[arg(long, value_name = "TEXT")]
+        references: Option<String>,
     },
     /// Revise an entry by ID, preserving any omitted fields.
-    #[command(group(ArgGroup::new("fields").required(true).multiple(true).args(["text", "kind", "pair", "layer"])))]
+    #[command(group(ArgGroup::new("fields").required(true).multiple(true).args(["objective", "references", "kind", "pair", "layer"])))]
     Edit {
         draft: String,
         id: String,
-        /// Replace the statement.
-        #[arg(long)]
-        text: Option<String>,
+        /// Replace the objective.
+        #[arg(long, visible_alias = "text", value_name = "TEXT")]
+        objective: Option<String>,
+        /// Replace the references block. Supply an empty value to clear it.
+        #[arg(long, value_name = "TEXT")]
+        references: Option<String>,
         /// Move the entry to another change kind.
         #[arg(long)]
         kind: Option<Kind>,
@@ -242,18 +249,27 @@ fn change(store: &Store<Draft>, command: ChangeCommand, out: &mut impl Write) ->
             system_a,
             system_b,
             kind,
-            text,
+            objective,
             layer,
+            references,
         } => {
             let id = store.update(&draft, |draft| {
-                draft.add_change(&system_a, &system_b, kind, &text, layer.as_deref())
+                draft.add_change(
+                    &system_a,
+                    &system_b,
+                    kind,
+                    &objective,
+                    references.as_deref().unwrap_or_default(),
+                    layer.as_deref(),
+                )
             })?;
             writeln!(out, "{id}")?;
         }
         ChangeCommand::Edit {
             draft,
             id,
-            text,
+            objective,
+            references,
             kind,
             pair,
             layer,
@@ -261,7 +277,8 @@ fn change(store: &Store<Draft>, command: ChangeCommand, out: &mut impl Write) ->
             store.update(&draft, |draft| {
                 draft.edit_change(
                     &id,
-                    text.as_deref(),
+                    objective.as_deref(),
+                    references.as_deref(),
                     kind,
                     endpoints(pair.as_deref()),
                     layer.as_deref(),

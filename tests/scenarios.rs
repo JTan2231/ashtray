@@ -134,7 +134,10 @@ fn replace_a_proposal_and_continue_from_its_supplied_change_id() {
     assert_eq!(user.run(&["system", "list", "billing"]), "ledger\n");
     assert_eq!(user.run(&["layer", "list", "billing"]), "main\n");
     let pair = user.run(&["draft", "show", "billing", "--pair", "ledger", "ledger"]);
-    assert!(words(&pair).contains("main c7 Record payments"), "{pair}");
+    assert!(
+        words(&pair).contains("main c7 Record payments References (none)"),
+        "{pair}"
+    );
     let next = user.run(&[
         "change",
         "add",
@@ -244,6 +247,7 @@ fn review_a_stock_hold_by_system_pair_and_product_layer() {
     assert!(
         words(&pair).contains(concat!(
             "Additions technical c1 Reserve the last unit for ten minutes. ",
+            "References (none) ",
             "product c2 The shopper has ten minutes to pay for the last unit."
         )),
         "{pair}"
@@ -428,7 +432,7 @@ fn review_cross_system_and_local_changes_after_renaming_a_system() {
         user.run(&["draft", "show", "billing"]),
         concat!(
             "billing\n",
-            "System A  System B  Kind          Layer  ID  Proposed change\n",
+            "System A  System B  Kind          Layer  ID  Objective\n",
             "ledger    payments  removal       main   c3  Retire CSV\n",
             "ledger    payments  modification  main   c1  Send the currency\n",
             "payments  payments  addition      main   c2  Add receipts\n",
@@ -499,9 +503,136 @@ fn revise_a_change_to_remove_a_system_from_the_proposal() {
     assert_eq!(
         words(&overview),
         format!(
-            "billing System A System B Kind Layer ID Proposed change ledger ledger modification main c1 {statement}"
+            "billing System A System B Kind Layer ID Objective ledger ledger modification main c1 {statement}"
         )
     );
+}
+
+#[test]
+fn review_and_revise_the_references_for_a_change() {
+    let user = Session::new();
+    user.run(&["draft", "create", "receipts"]);
+    user.run(&["system", "add", "receipts", "api"]);
+    let references = "src/receipts.rs\nPOST /receipts";
+    let id = user.run(&[
+        "change",
+        "add",
+        "receipts",
+        "api",
+        "api",
+        "addition",
+        "--references",
+        references,
+        "Issue a receipt after settlement.",
+    ]);
+    assert_eq!(id, "c1\n");
+
+    let overview = user.run(&["draft", "show", "receipts"]);
+    assert!(
+        words(&overview).contains("ID Objective api api addition main c1 Issue a receipt"),
+        "{overview}"
+    );
+    assert!(!overview.contains("src/receipts.rs"), "{overview}");
+
+    let detail = ["draft", "show", "receipts", "--pair", "api", "api"];
+    let pair = user.run(&detail);
+    assert!(
+        words(&pair).contains("c1 Issue a receipt after settlement. References"),
+        "{pair}"
+    );
+    let mut lines = pair.lines().map(str::trim);
+    assert!(lines.any(|line| line == "References"), "{pair}");
+    assert_eq!(lines.next(), Some("src/receipts.rs"), "{pair}");
+    assert_eq!(lines.next(), Some("POST /receipts"), "{pair}");
+
+    let hits = user.run(&["search", "--edge", "after settlement"]);
+    assert!(hits.contains("Issue a receipt"), "{hits}");
+    assert!(!hits.contains("src/receipts.rs"), "{hits}");
+    let hits = user.run(&["search", "--edge", "post /receipts"]);
+    assert!(
+        words(&hits).contains(
+            "c1 Issue a receipt after settlement. References src/receipts.rs POST /receipts"
+        ),
+        "{hits}"
+    );
+
+    let objective = "Issue an itemized receipt after settlement.";
+    user.run(&["change", "edit", "receipts", "c1", "--objective", objective]);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(user.home.path().join(".ashtray/receipts.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["changes"][0]["text"], objective);
+    assert_eq!(saved["changes"][0]["references"], references);
+
+    user.run(&[
+        "change",
+        "edit",
+        "receipts",
+        "c1",
+        "--references",
+        "src/export.rs",
+    ]);
+    let pair = user.run(&detail);
+    assert!(
+        words(&pair).contains(&format!("c1 {objective} References src/export.rs")),
+        "{pair}"
+    );
+    assert!(!pair.contains("src/receipts.rs"), "{pair}");
+
+    user.run(&["change", "edit", "receipts", "c1", "--references", ""]);
+    let pair = user.run(&detail);
+    assert!(
+        words(&pair).contains(&format!("c1 {objective} References (none)")),
+        "{pair}"
+    );
+    assert_eq!(
+        user.run(&["search", "--edge", "src/export.rs"]),
+        "No matches.\n"
+    );
+}
+
+#[test]
+fn restore_references_and_keep_the_draft_if_references_are_invalid() {
+    let user = Session::new();
+    let mut draft = serde_json::json!({
+        "systems": ["api"],
+        "layers": ["main"],
+        "changes": [{
+            "id": 1, "pair": ["api", "api"], "kind": "addition", "layer": "main",
+            "text": "Publish receipts", "references": "src/receipts.rs\nPOST /receipts"
+        }],
+        "next_change_id": 2,
+    });
+    let original = draft.to_string();
+    user.run(&["draft", "set", "billing", "--json", &original]);
+    let pair = user.run(&["draft", "show", "billing", "--pair", "api", "api"]);
+    assert!(
+        words(&pair).contains("Publish receipts References src/receipts.rs POST /receipts"),
+        "{pair}"
+    );
+
+    let save = user.home.path().join(".ashtray/billing.json");
+    for separator in ['\t', '\r', '\u{1b}', '\u{2028}', '\u{2029}'] {
+        let invalid = format!("src/receipts.rs{separator}POST /receipts");
+        user.reject(&["change", "edit", "billing", "c1", "--references", &invalid]);
+        assert_eq!(fs::read_to_string(&save).unwrap(), original);
+
+        draft["changes"][0]["references"] = invalid.into();
+        user.reject(&["draft", "set", "billing", "--json", &draft.to_string()]);
+        assert_eq!(fs::read_to_string(&save).unwrap(), original);
+    }
+    user.reject(&[
+        "change",
+        "add",
+        "billing",
+        "api",
+        "api",
+        "addition",
+        "--references",
+        "src/receipts.rs\tPOST /receipts",
+        "Publish copies of receipts",
+    ]);
+    assert_eq!(fs::read_to_string(&save).unwrap(), original);
 }
 
 #[test]
@@ -829,7 +960,7 @@ fn browse_saved_records_and_find_them_by_part_of_a_name() {
 }
 
 #[test]
-fn search_statements_and_descriptions_in_their_show_order() {
+fn search_objectives_and_observation_descriptions_in_their_show_order() {
     let user = Session::new();
     let draft = r#"{
       "systems": ["api", "ledger"],
@@ -855,7 +986,7 @@ fn search_statements_and_descriptions_in_their_show_order() {
     assert_eq!(
         results.split_whitespace().collect::<Vec<_>>().join(" "),
         concat!(
-            "draft billing System A System B Kind Layer ID Proposed change ",
+            "draft billing System A System B Kind Layer ID Objective ",
             "api ledger removal main c2 Retire V1.2 api ledger addition main c1 Install v1.2 ",
             "observation billing System A System B ID Description ",
             "api ledger c2 Sends v1.2 api ledger c10 Receives V1.2"

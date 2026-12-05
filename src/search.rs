@@ -12,7 +12,7 @@ pub struct Search {
     /// Match part of the saved name, ignoring case.
     #[arg(long, value_name = "TEXT")]
     title: Option<String>,
-    /// Match text in a change statement or connection description, ignoring case.
+    /// Match an objective, references, or connection description, ignoring case.
     #[arg(long, value_name = "TEXT")]
     edge: Option<String>,
     /// Treat each supplied pattern as a regular expression.
@@ -76,9 +76,7 @@ impl Search {
             if let Some(edge) = &edge {
                 let include = |text: &str| edge.is_match(text);
                 let table = match kind {
-                    RecordType::Draft => drafts
-                        .load(&name)
-                        .map(|d| d.entry_table(|c| include(&c.text))),
+                    RecordType::Draft => drafts.load(&name).map(|d| d.search_table(include)),
                     RecordType::Observation => {
                         observations.load(&name).map(|o| o.entry_table(include))
                     }

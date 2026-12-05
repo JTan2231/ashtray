@@ -18,7 +18,10 @@ pub struct Change {
     pub pair: [String; 2],
     pub kind: Kind,
     pub layer: String,
-    pub text: String,
+    #[serde(rename = "text")]
+    pub objective: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub references: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -50,6 +53,8 @@ struct SavedChange {
     #[serde(default, deserialize_with = "supplied")]
     layer: Option<String>,
     text: String,
+    #[serde(default)]
+    references: String,
 }
 
 // A supplied layer field must have its declared type, including in old files.
@@ -91,12 +96,14 @@ impl TryFrom<SavedDraft> for Draft {
                     change.id
                 ),
             };
+            validate_references(&change.references)?;
             draft.changes.push(Change {
                 id: change.id,
                 pair: change.pair,
                 kind: change.kind,
                 layer,
-                text: change.text,
+                objective: change.text,
+                references: change.references,
             });
         }
         Ok(draft)
@@ -153,13 +160,23 @@ pub fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+fn is_line_control(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
 fn validate_text(entry: &str, text: &str) -> Result<()> {
     ensure!(!text.trim().is_empty(), "{entry} text is empty");
     ensure!(
-        !text
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')),
+        !text.chars().any(is_line_control),
         "{entry} text must fit on one line and contain no control characters"
+    );
+    Ok(())
+}
+
+fn validate_references(references: &str) -> Result<()> {
+    ensure!(
+        !references.chars().any(|c| c != '\n' && is_line_control(c)),
+        "change references must use line feeds for line breaks and contain no other control characters"
     );
     Ok(())
 }
@@ -277,7 +294,7 @@ impl Matrix for Draft {
     fn entries(&self) -> impl Iterator<Item = (u64, &[String; 2], &str)> {
         self.changes
             .iter()
-            .map(|c| (c.id, &c.pair, c.text.as_str()))
+            .map(|c| (c.id, &c.pair, c.objective.as_str()))
     }
 
     fn pairs_mut(&mut self) -> impl Iterator<Item = &mut [String; 2]> {
@@ -373,11 +390,13 @@ impl Draft {
         a: &str,
         b: &str,
         kind: Kind,
-        text: &str,
+        objective: &str,
+        references: &str,
         layer: Option<&str>,
     ) -> Result<String> {
         let pair = self.system_pair(a, b)?;
-        validate_text(Self::ENTRY, text)?;
+        validate_text(Self::ENTRY, objective)?;
+        validate_references(references)?;
         let layer = if let Some(name) = layer {
             self.require_layer(name)?;
             name.to_owned()
@@ -394,7 +413,8 @@ impl Draft {
             pair,
             kind,
             layer,
-            text: text.to_owned(),
+            objective: objective.to_owned(),
+            references: references.to_owned(),
         });
         Ok(format!("c{id}"))
     }
@@ -402,24 +422,37 @@ impl Draft {
     pub fn edit_change(
         &mut self,
         id: &str,
-        text: Option<&str>,
+        objective: Option<&str>,
+        references: Option<&str>,
         kind: Option<Kind>,
         pair: Option<(&str, &str)>,
         layer: Option<&str>,
     ) -> Result<()> {
         ensure!(
-            text.is_some() || kind.is_some() || pair.is_some() || layer.is_some(),
-            "specify --text, --kind, --pair, or --layer"
+            objective.is_some()
+                || references.is_some()
+                || kind.is_some()
+                || pair.is_some()
+                || layer.is_some(),
+            "specify --objective, --references, --kind, --pair, or --layer"
         );
         let index = self.entry_index(id)?;
         let pair = pair.map(|(a, b)| self.system_pair(a, b)).transpose()?;
         if let Some(name) = layer {
             self.require_layer(name)?;
         }
+        if let Some(objective) = objective {
+            validate_text(Self::ENTRY, objective)?;
+        }
+        if let Some(references) = references {
+            validate_references(references)?;
+        }
         let change = &mut self.changes[index];
-        if let Some(text) = text {
-            validate_text(Self::ENTRY, text)?;
-            text.clone_into(&mut change.text);
+        if let Some(objective) = objective {
+            objective.clone_into(&mut change.objective);
+        }
+        if let Some(references) = references {
+            references.clone_into(&mut change.references);
         }
         if let Some(kind) = kind {
             change.kind = kind;
