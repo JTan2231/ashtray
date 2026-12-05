@@ -73,6 +73,10 @@ fn read_output(bytes: Vec<u8>) -> String {
     text
 }
 
+fn words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[test]
 fn manage_a_draft_across_working_directories() {
     let user = Session::new();
@@ -128,8 +132,9 @@ fn replace_a_proposal_and_continue_from_its_supplied_change_id() {
     let save = user.home.path().join(".ashtray/billing.json");
     assert_eq!(fs::read_to_string(save).unwrap(), replacement);
     assert_eq!(user.run(&["system", "list", "billing"]), "ledger\n");
+    assert_eq!(user.run(&["layer", "list", "billing"]), "main\n");
     let pair = user.run(&["draft", "show", "billing", "--pair", "ledger", "ledger"]);
-    assert!(pair.contains("  c7  Record payments\n"), "{pair}");
+    assert!(words(&pair).contains("main c7 Record payments"), "{pair}");
     let next = user.run(&[
         "change",
         "add",
@@ -142,9 +147,9 @@ fn replace_a_proposal_and_continue_from_its_supplied_change_id() {
     assert_eq!(next, "c12\n");
     let overview = user.run(&["draft", "show", "billing"]);
     assert!(
-        overview.ends_with(concat!(
-            "ledger    ledger    addition  c7   Record payments\n",
-            "ledger    ledger    addition  c12  Record refunds\n",
+        words(&overview).ends_with(concat!(
+            "ledger ledger addition main c7 Record payments ",
+            "ledger ledger addition main c12 Record refunds",
         )),
         "{overview}"
     );
@@ -191,6 +196,199 @@ fn keep_the_saved_proposal_when_a_replacement_is_invalid() {
 }
 
 #[test]
+fn review_a_stock_hold_by_system_pair_and_product_layer() {
+    let user = Session::new();
+    user.run(&["draft", "create", "stock-hold"]);
+    for system in ["checkout", "inventory"] {
+        user.run(&["system", "add", "stock-hold", system]);
+    }
+    user.run(&["layer", "rename", "stock-hold", "main", "technical"]);
+    user.run(&["layer", "add", "stock-hold", "product"]);
+
+    for (id, second, layer, statement) in [
+        (
+            "c1",
+            "inventory",
+            "technical",
+            "Reserve the last unit for ten minutes.",
+        ),
+        (
+            "c2",
+            "inventory",
+            "product",
+            "The shopper has ten minutes to pay for the last unit.",
+        ),
+        ("c3", "checkout", "product", "Show the hold timer."),
+    ] {
+        let result = user.run(&[
+            "change",
+            "add",
+            "stock-hold",
+            "checkout",
+            second,
+            "addition",
+            "--layer",
+            layer,
+            statement,
+        ]);
+        assert_eq!(result.trim(), id);
+    }
+    let pair = user.run(&[
+        "draft",
+        "show",
+        "stock-hold",
+        "--pair",
+        "inventory",
+        "checkout",
+    ]);
+    assert!(
+        words(&pair).contains(concat!(
+            "Additions technical c1 Reserve the last unit for ten minutes. ",
+            "product c2 The shopper has ten minutes to pay for the last unit."
+        )),
+        "{pair}"
+    );
+    assert!(!pair.contains("c3"), "{pair}");
+
+    let product = user.run(&["draft", "show", "stock-hold", "--layer", "product"]);
+    assert!(
+        product.contains("c2") && product.contains("c3"),
+        "{product}"
+    );
+    assert!(!product.contains("c1"), "{product}");
+    let filtered = user.run(&[
+        "draft",
+        "show",
+        "stock-hold",
+        "--layer",
+        "product",
+        "--pair",
+        "checkout",
+        "inventory",
+    ]);
+    assert!(
+        words(&filtered).contains("product c2 The shopper"),
+        "{filtered}"
+    );
+    assert!(
+        !filtered.contains("c1") && !filtered.contains("c3"),
+        "{filtered}"
+    );
+
+    let hits = user.run(&["search", "--edge", "last unit"]);
+    for row in [
+        "checkout inventory addition technical c1",
+        "checkout inventory addition product c2",
+    ] {
+        assert!(words(&hits).contains(row), "{hits}");
+    }
+    assert!(!hits.contains("c3"), "{hits}");
+}
+
+#[test]
+fn move_a_change_between_layers_before_retiring_a_layer() {
+    let user = Session::new();
+    user.run(&["draft", "create", "release"]);
+    user.run(&["system", "add", "release", "api"]);
+    user.run(&["layer", "rename", "release", "main", "technical"]);
+    user.reject(&["layer", "delete", "release", "technical"]);
+    let add = [
+        "change",
+        "add",
+        "release",
+        "api",
+        "api",
+        "addition",
+        "Publish receipts",
+    ];
+    assert_eq!(user.run(&add), "c1\n");
+    user.run(&["layer", "add", "release", "product"]);
+    assert!(user.reject(&add).contains("--layer"));
+    user.reject(&[&add[..], &["--layer", "missing"]].concat());
+    user.reject(&["draft", "show", "release", "--layer", "missing"]);
+    user.reject(&["change", "edit", "release", "c1", "--layer", "missing"]);
+    user.reject(&["layer", "add", "release", "product"]);
+    user.reject(&["layer", "rename", "release", "technical", "product"]);
+    user.run(&["layer", "rename", "release", "technical", "engineering"]);
+    assert_eq!(
+        user.run(&["layer", "list", "release"]),
+        "engineering\nproduct\n"
+    );
+    let hits = user.run(&["draft", "show", "release", "--layer", "engineering"]);
+    assert!(
+        words(&hits).contains("engineering c1 Publish receipts"),
+        "{hits}"
+    );
+    user.reject(&["layer", "delete", "release", "engineering"]);
+
+    user.run(&["change", "edit", "release", "c1", "--layer", "product"]);
+    let previous = user.run(&["draft", "show", "release", "--layer", "engineering"]);
+    assert!(!previous.contains("c1"), "{previous}");
+    user.run(&["layer", "delete", "release", "engineering"]);
+    assert_eq!(user.run(&["layer", "list", "release"]), "product\n");
+    assert_eq!(user.run(&add), "c2\n");
+    let entries = user.run(&["draft", "show", "release"]);
+    for id in ["c1", "c2"] {
+        assert!(
+            words(&entries).contains(&format!("product {id} Publish receipts")),
+            "{entries}"
+        );
+    }
+}
+
+#[test]
+fn restore_a_layered_draft_and_reject_inconsistent_layer_fields() {
+    let user = Session::new();
+    let restored = r#"{
+      "systems": ["api"],
+      "layers": ["product", "technical"],
+      "changes": [
+        {"id": 9, "pair": ["api", "api"], "kind": "addition", "layer": "product", "text": "Show receipts"}
+      ],
+      "next_change_id": 12
+    }"#;
+    user.run(&["draft", "set", "billing", "--json", restored]);
+    let save = user.home.path().join(".ashtray/billing.json");
+    for invalid in [
+        restored.replace(r#""layers": ["product", "technical"],"#, ""),
+        restored.replace(r#""layer": "product","#, ""),
+        restored.replace(r#"["product", "technical"]"#, "[]"),
+        restored.replace(r#"["product", "technical"]"#, r#"["product", "product"]"#),
+        restored.replace(r#"["product", "technical"]"#, r#"["product", "API"]"#),
+        restored.replace(r#""layer": "product""#, r#""layer": "missing""#),
+    ] {
+        user.reject(&["draft", "set", "billing", "--json", &invalid]);
+        assert_eq!(fs::read_to_string(&save).unwrap(), restored);
+    }
+    let details = user.run(&[
+        "draft", "show", "billing", "--layer", "product", "--pair", "api", "api",
+    ]);
+    assert!(
+        words(&details).contains("product c9 Show receipts"),
+        "{details}"
+    );
+}
+
+#[test]
+fn read_a_long_layer_name_alongside_a_large_change_id() {
+    let user = Session::new();
+    let layer = "capacity".repeat(8);
+    let statement = "確認".repeat(50);
+    let id = u64::MAX - 1;
+    let draft = serde_json::json!({
+        "systems": ["api"], "layers": [layer], "next_change_id": u64::MAX,
+        "changes": [{"id": id, "pair": ["api", "api"], "kind": "addition", "layer": layer, "text": statement}],
+    });
+    user.run(&["draft", "set", "billing", "--json", &draft.to_string()]);
+    let detail = user.run(&["draft", "show", "billing", "--pair", "api", "api"]);
+    let compact: String = detail.split_whitespace().collect();
+    assert!(
+        compact.contains(&format!("{layer}c{id}{statement}")),
+        "{detail}"
+    );
+}
+
+#[test]
 fn review_cross_system_and_local_changes_after_renaming_a_system() {
     let user = Session::new();
     user.run(&["draft", "create", "billing"]);
@@ -230,10 +428,10 @@ fn review_cross_system_and_local_changes_after_renaming_a_system() {
         user.run(&["draft", "show", "billing"]),
         concat!(
             "billing\n",
-            "System A  System B  Kind          ID  Proposed change\n",
-            "ledger    payments  removal       c3  Retire CSV\n",
-            "ledger    payments  modification  c1  Send the currency\n",
-            "payments  payments  addition      c2  Add receipts\n",
+            "System A  System B  Kind          Layer  ID  Proposed change\n",
+            "ledger    payments  removal       main   c3  Retire CSV\n",
+            "ledger    payments  modification  main   c1  Send the currency\n",
+            "payments  payments  addition      main   c2  Add receipts\n",
         )
     );
     let pair = user.run(&["draft", "show", "billing", "--pair", "payments", "ledger"]);
@@ -294,22 +492,14 @@ fn revise_a_change_to_remove_a_system_from_the_proposal() {
     assert_eq!(user.run(&["system", "list", "billing"]), "ledger\n");
     let details = user.run(&["draft", "show", "billing", "--pair", "ledger", "ledger"]);
     assert!(
-        details
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .contains(&format!("Modifications {id} {statement}")),
+        words(&details).contains(&format!("Modifications main {id} {statement}")),
         "{details}"
     );
     let overview = user.run(&["draft", "show", "billing"]);
     assert_eq!(
-        overview,
-        concat!(
-            "billing\n",
-            "System A  System B  Kind          ID  Proposed change\n",
-            "ledger    ledger    modification  c1  Include the currency in each ledger\n",
-            "                                      record so the billing team can reconcile\n",
-            "                                      payments in the original currency.\n",
+        words(&overview),
+        format!(
+            "billing System A System B Kind Layer ID Proposed change ledger ledger modification main c1 {statement}"
         )
     );
 }
@@ -350,8 +540,8 @@ fn two_terminals_can_add_changes_to_the_same_draft() {
             "{details}"
         );
         assert!(
-            overview.contains(&format!(
-                "payments  payments  modification  {}  {statement}\n",
+            words(&overview).contains(&format!(
+                "payments payments modification main {} {statement}",
                 id.trim()
             )),
             "{overview}"
@@ -665,8 +855,8 @@ fn search_statements_and_descriptions_in_their_show_order() {
     assert_eq!(
         results.split_whitespace().collect::<Vec<_>>().join(" "),
         concat!(
-            "draft billing System A System B Kind ID Proposed change ",
-            "api ledger removal c2 Retire V1.2 api ledger addition c1 Install v1.2 ",
+            "draft billing System A System B Kind Layer ID Proposed change ",
+            "api ledger removal main c2 Retire V1.2 api ledger addition main c1 Install v1.2 ",
             "observation billing System A System B ID Description ",
             "api ledger c2 Sends v1.2 api ledger c10 Receives V1.2"
         )

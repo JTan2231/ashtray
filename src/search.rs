@@ -6,7 +6,6 @@ use regex::{Regex, RegexBuilder};
 
 use crate::model::{Draft, Matrix, Observation};
 use crate::store::Store;
-use crate::view::ShowMatrix;
 
 #[derive(Args)]
 pub struct Search {
@@ -77,7 +76,9 @@ impl Search {
             if let Some(edge) = &edge {
                 let include = |text: &str| edge.is_match(text);
                 let table = match kind {
-                    RecordType::Draft => drafts.load(&name).map(|d| d.entry_table(include)),
+                    RecordType::Draft => drafts
+                        .load(&name)
+                        .map(|d| d.entry_table(|c| include(&c.text))),
                     RecordType::Observation => {
                         observations.load(&name).map(|o| o.entry_table(include))
                     }

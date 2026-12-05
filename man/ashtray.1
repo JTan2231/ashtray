@@ -1,4 +1,4 @@
-.Dd November 30, 2026
+.Dd December 4, 2026
 .Dt ASHTRAY 1
 .Os
 .Sh NAME
@@ -11,6 +11,10 @@
 .Op Ar argument ...
 .Nm
 .Cm system
+.Ar command
+.Op Ar argument ...
+.Nm
+.Cm layer
 .Ar command
 .Op Ar argument ...
 .Nm
@@ -31,13 +35,15 @@
 .Sh DESCRIPTION
 .Nm
 records one change proposal per draft.
-Each draft has its own set of systems.
-Each change entry identifies two systems, a kind, and a statement.
+Each draft has its own systems and named layers.
+All layers use the same systems on both axes.
+Each change entry has a system pair, a kind, a layer, and a statement.
 The supported kinds are
 .Cm removal ,
 .Cm modification ,
 and
 .Cm addition .
+A layer can hold any number of changes for the same pair and kind.
 .Pp
 An observation describes existing connections between systems or subsystems.
 Each observation has its own systems and connection IDs.
@@ -88,6 +94,10 @@ or
 Use the record type, name, and endpoint pair with the corresponding
 .Cm show
 command to read nearby entries.
+For a draft match, supply its layer name to
+.Cm draft show
+with
+.Fl -layer .
 .Pp
 A complete search with zero matches prints
 .Dq "No matches."
@@ -99,6 +109,8 @@ identifies the read failure, and reports incomplete results with exit status 1.
 .Bl -tag -width Ds
 .It Cm draft create Ar draft
 Create an empty draft with an unused name.
+The first layer is named
+.Cm main .
 .It Cm draft set Ar draft Fl -json Ar json
 Create or replace the named draft with a complete save file.
 Pass the JSON as one shell argument, or use
@@ -109,11 +121,14 @@ A valid replacement can restore a damaged draft.
 If the input is invalid, the command keeps the existing file.
 .Pp
 Supply the arrays
-.Li systems
+.Li systems ,
+.Li layers ,
 and
 .Li changes
 and the positive integer
 .Li next_change_id .
+Give the draft at least one layer.
+Use a unique name for each layer.
 Give each change a unique positive integer
 .Li id
 below
@@ -125,14 +140,32 @@ list two names from
 in ascending order.
 Supply the change kind in
 .Li kind
-and the statement in
+and a name from
+.Li layers
+in
+.Li layer .
+Supply the statement in
 .Li text .
+.Pp
+Older save files omit both the
+.Li layers
+array and the
+.Li layer
+field on every change.
+.Nm
+reads all changes in these files in the
+.Cm main
+layer.
 .It Cm draft list
 List all your draft names.
-.It Cm draft show Ar draft Op Fl -pair Ar first second
+.It Xo
+.Cm draft show Ar draft
+.Op Fl -pair Ar first second
+.Op Fl -layer Ar layer
+.Xc
 Show one table row for each proposed change.
-Each row gives both system names, the kind, the change ID, and the full
-statement.
+Each row gives both system names, the kind, the layer, the change ID,
+and the full statement.
 Long statements continue in the same column.
 The table groups rows by system pair in ascending name order.
 Within each pair, removals come first, then modifications, then additions.
@@ -140,7 +173,11 @@ Within each kind, rows follow numeric ID order.
 .Pp
 Use
 .Fl -pair
-to read the IDs and statements for one pair, grouped by kind.
+to read one pair across its layers, grouped by kind.
+Use
+.Fl -layer
+to read one layer across all pairs.
+Combine both options to read one pair in one layer.
 .It Cm draft rename Ar draft new-name
 Give the draft an unused name.
 Use the new name for subsequent commands.
@@ -165,11 +202,36 @@ or withdraw it with
 .Cm change delete .
 Then repeat the system deletion.
 .El
+.Ss Layers
+.Bl -tag -width Ds
+.It Cm layer add Ar draft layer
+Add an empty layer with an unused name.
+.It Cm layer list Ar draft
+List all layer names in ascending order.
+.It Cm layer rename Ar draft layer new-name
+Give the layer an unused name.
+Its changes keep their IDs and use the new name.
+.It Cm layer delete Ar draft layer
+Remove an empty layer from a draft with two or more layers.
+To empty a layer, move its changes with
+.Cm change edit
+.Fl -layer
+or withdraw them with
+.Cm change delete .
+.El
 .Ss Changes
 .Bl -tag -width Ds
-.It Cm change add Ar draft first second kind text
+.It Xo
+.Cm change add Ar draft first second kind
+.Op Fl -layer Ar layer
+.Ar text
+.Xc
 Record a statement for two systems in the draft.
 Use one shell argument for the statement.
+In a draft with one layer, the command selects that layer.
+In a draft with two or more layers, supply
+.Fl -layer .
+.Pp
 The command uses
 .Li next_change_id
 for the new entry, increases the number by one, and prints the ID with a
@@ -184,10 +246,11 @@ is
 .Op Fl -text Ar text
 .Op Fl -kind Ar kind
 .Op Fl -pair Ar first second
+.Op Fl -layer Ar layer
 .Xc
 Update the fields you specify.
 Supply at least one option.
-The entry keeps its ID when its statement, kind, or pair changes.
+The ID identifies the entry across the draft and stays the same after an edit.
 .It Cm change delete Ar draft id
 Withdraw the entry from the proposal.
 .El
@@ -270,7 +333,7 @@ The connection keeps its ID.
 Remove the connection with the specified ID.
 .El
 .Ss Names and text
-Use 1 to 64 ASCII characters for a draft, observation, or system name.
+Use 1 to 64 ASCII characters for a draft, layer, observation, or system name.
 Start with a lowercase letter or a digit.
 Use lowercase letters, digits, hyphens, or underscores for the rest.
 .Pp
@@ -323,8 +386,8 @@ Show the proposed changes.
 ashtray draft show billing
 
 billing
-System A  System B  Kind     ID  Proposed change
-ledger    payments  removal  c1  Retire the export
+System A  System B  Kind     Layer  ID  Proposed change
+ledger    payments  removal  main   c1  Retire the export
 .Ed
 .Pp
 Inspect the same pair in detail.
@@ -338,6 +401,42 @@ ashtray change edit billing c1 --kind modification \e
   --text "Add a currency field to the export"
 .Ed
 .Pp
+Record a stock hold and its effect on the shopper in one draft.
+.Bd -literal -offset indent
+ashtray draft create stock-hold
+ashtray system add stock-hold checkout
+ashtray system add stock-hold inventory
+ashtray layer rename stock-hold main technical
+ashtray layer add stock-hold product
+ashtray change add stock-hold checkout inventory addition \e
+  --layer technical "Reserve the last unit for ten minutes."
+ashtray change add stock-hold checkout inventory addition \e
+  --layer product \e
+  "The shopper has ten minutes to pay for the last unit."
+.Ed
+.Pp
+Read both layers for the checkout and inventory pair.
+.Bd -literal -offset 2n
+ashtray draft show stock-hold --pair checkout inventory
+
+stock-hold  checkout x inventory
+
+Removals
+  (none)
+
+Modifications
+  (none)
+
+Additions
+  technical  c1  Reserve the last unit for ten minutes.
+  product    c2  The shopper has ten minutes to pay for the last unit.
+.Ed
+.Pp
+Read the product consequences across all pairs.
+.Bd -literal -offset indent
+ashtray draft show stock-hold --layer product
+.Ed
+.Pp
 Replace the billing draft with one entry for the ledger system.
 The entry has ID
 .Li c4 .
@@ -347,9 +446,11 @@ The next addition will have ID
 ashtray draft set billing --json - <<'JSON'
 {
   "systems": ["ledger"],
+  "layers": ["main"],
   "changes": [
     {"id": 4, "pair": ["ledger", "ledger"],
-     "kind": "addition", "text": "Record the currency"}
+     "kind": "addition", "layer": "main",
+     "text": "Record the currency"}
   ],
   "next_change_id": 8
 }

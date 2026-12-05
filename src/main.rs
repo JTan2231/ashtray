@@ -8,10 +8,9 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
-use clap::{ArgAction, ArgGroup, Parser, Subcommand};
+use clap::{ArgAction, ArgGroup, Args, Parser, Subcommand};
 use model::{Draft, Kind, Matrix, Observation};
 use store::Store;
-use view::ShowMatrix;
 
 #[derive(Parser)]
 #[command(version, about, max_term_width = usize::from(output::MAX_WIDTH))]
@@ -26,28 +25,55 @@ enum Command {
     Search(search::Search),
     /// Manage your proposal drafts.
     #[command(subcommand)]
-    Draft(DocumentCommand),
+    Draft(DraftCommand),
     /// Record connections between systems.
     #[command(subcommand)]
     Observation(ObservationCommand),
     /// Manage the systems on both axes of a draft.
     #[command(subcommand)]
     System(SystemCommand),
+    /// Manage the layers in a draft.
+    #[command(subcommand)]
+    Layer(LayerCommand),
     /// Record and revise proposed changes.
     #[command(subcommand)]
     Change(ChangeCommand),
 }
 
 #[derive(Subcommand)]
+enum DraftCommand {
+    #[command(flatten)]
+    Document(DocumentCommand),
+    /// Show changes across the draft, for one system pair, or in one layer.
+    Show {
+        #[command(flatten)]
+        view: ShowArgs,
+        /// Show changes in this layer.
+        #[arg(long)]
+        layer: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum ObservationCommand {
     #[command(flatten)]
     Document(DocumentCommand),
+    /// Show the overview, or read the connections for one system pair.
+    Show(ShowArgs),
     /// Manage the systems on both axes of an observation.
     #[command(subcommand)]
     System(SystemCommand),
     /// Record and revise connections between systems.
     #[command(subcommand)]
     Connection(ConnectionCommand),
+}
+
+#[derive(Args)]
+struct ShowArgs {
+    name: String,
+    /// Select either ordering of two systems.
+    #[arg(long, action = ArgAction::Set, num_args = 2, value_names = ["SYSTEM_A", "SYSTEM_B"])]
+    pair: Option<Vec<String>>,
 }
 
 #[derive(Subcommand)]
@@ -63,13 +89,6 @@ enum DocumentCommand {
     },
     /// List saved matrix names.
     List,
-    /// Show the overview, or read the entries for one system pair.
-    Show {
-        name: String,
-        /// List IDs and statements for either ordering of two systems.
-        #[arg(long, action = ArgAction::Set, num_args = 2, value_names = ["SYSTEM_A", "SYSTEM_B"])]
-        pair: Option<Vec<String>>,
-    },
     /// Give the matrix a new name.
     Rename { name: String, new: String },
     /// Delete the matrix and all its entries.
@@ -93,6 +112,22 @@ enum SystemCommand {
 }
 
 #[derive(Subcommand)]
+enum LayerCommand {
+    /// Add an empty layer to the draft.
+    Add { draft: String, name: String },
+    /// List the layers in the draft.
+    List { draft: String },
+    /// Rename a layer and preserve its changes.
+    Rename {
+        draft: String,
+        old: String,
+        new: String,
+    },
+    /// Delete an empty layer from a draft with multiple layers.
+    Delete { draft: String, name: String },
+}
+
+#[derive(Subcommand)]
 enum ChangeCommand {
     /// Record a proposed change and print its ID.
     Add {
@@ -101,9 +136,12 @@ enum ChangeCommand {
         system_b: String,
         kind: Kind,
         text: String,
+        /// Select the layer. Required when the draft has multiple layers.
+        #[arg(long)]
+        layer: Option<String>,
     },
     /// Revise an entry by ID, preserving any omitted fields.
-    #[command(group(ArgGroup::new("fields").required(true).multiple(true).args(["text", "kind", "pair"])))]
+    #[command(group(ArgGroup::new("fields").required(true).multiple(true).args(["text", "kind", "pair", "layer"])))]
     Edit {
         draft: String,
         id: String,
@@ -116,6 +154,9 @@ enum ChangeCommand {
         /// Move the entry to another system pair.
         #[arg(long, action = ArgAction::Set, num_args = 2, value_names = ["SYSTEM_A", "SYSTEM_B"])]
         pair: Option<Vec<String>>,
+        /// Move the entry to another layer.
+        #[arg(long)]
+        layer: Option<String>,
     },
     /// Withdraw an entry from the draft.
     Delete { draft: String, id: String },
@@ -148,7 +189,7 @@ fn endpoints(pair: Option<&[String]>) -> Option<(&str, &str)> {
     pair.map(|p| (p[0].as_str(), p[1].as_str()))
 }
 
-fn document<D: ShowMatrix>(
+fn document<D: Matrix>(
     store: &Store<D>,
     command: DocumentCommand,
     out: &mut impl Write,
@@ -167,10 +208,6 @@ fn document<D: ShowMatrix>(
             for name in store.list()? {
                 writeln!(out, "{name}")?;
             }
-        }
-        DocumentCommand::Show { name, pair } => {
-            let display = store.load(&name)?.show(&name, endpoints(pair.as_deref()))?;
-            write!(out, "{display}")?;
         }
         DocumentCommand::Rename { name, new } => store.rename(&name, &new)?,
         DocumentCommand::Delete { name } => store.delete(&name)?,
@@ -206,9 +243,10 @@ fn change(store: &Store<Draft>, command: ChangeCommand, out: &mut impl Write) ->
             system_b,
             kind,
             text,
+            layer,
         } => {
             let id = store.update(&draft, |draft| {
-                draft.add_change(&system_a, &system_b, kind, &text)
+                draft.add_change(&system_a, &system_b, kind, &text, layer.as_deref())
             })?;
             writeln!(out, "{id}")?;
         }
@@ -218,14 +256,37 @@ fn change(store: &Store<Draft>, command: ChangeCommand, out: &mut impl Write) ->
             text,
             kind,
             pair,
+            layer,
         } => {
             store.update(&draft, |draft| {
-                draft.edit_change(&id, text.as_deref(), kind, endpoints(pair.as_deref()))
+                draft.edit_change(
+                    &id,
+                    text.as_deref(),
+                    kind,
+                    endpoints(pair.as_deref()),
+                    layer.as_deref(),
+                )
             })?;
         }
         ChangeCommand::Delete { draft, id } => {
             store.update(&draft, |draft| draft.delete_change(&id))?;
         }
+    }
+    Ok(())
+}
+
+fn layer(store: &Store<Draft>, command: LayerCommand, out: &mut impl Write) -> Result<()> {
+    match command {
+        LayerCommand::Add { draft, name } => store.update(&draft, |d| d.add_layer(&name))?,
+        LayerCommand::List { draft } => {
+            for name in store.load(&draft)?.layers {
+                writeln!(out, "{name}")?;
+            }
+        }
+        LayerCommand::Rename { draft, old, new } => {
+            store.update(&draft, |d| d.rename_layer(&old, &new))?;
+        }
+        LayerCommand::Delete { draft, name } => store.update(&draft, |d| d.delete_layer(&name))?,
     }
     Ok(())
 }
@@ -267,13 +328,35 @@ fn connection(
 fn run(command: Command, out: &mut impl Write) -> Result<()> {
     match command {
         Command::Search(search) => search.run(out),
-        Command::Draft(cmd) => document(&Store::<Draft>::open()?, cmd, out),
+        Command::Draft(cmd) => {
+            let store = Store::<Draft>::open()?;
+            match cmd {
+                DraftCommand::Document(cmd) => document(&store, cmd, out),
+                DraftCommand::Show { view, layer } => {
+                    let display = store.load(&view.name)?.show(
+                        &view.name,
+                        endpoints(view.pair.as_deref()),
+                        layer.as_deref(),
+                    )?;
+                    write!(out, "{display}")?;
+                    Ok(())
+                }
+            }
+        }
         Command::System(cmd) => system(&Store::<Draft>::open()?, cmd, out),
+        Command::Layer(cmd) => layer(&Store::open()?, cmd, out),
         Command::Change(cmd) => change(&Store::open()?, cmd, out),
         Command::Observation(cmd) => {
             let store = Store::<Observation>::open()?;
             match cmd {
                 ObservationCommand::Document(cmd) => document(&store, cmd, out),
+                ObservationCommand::Show(view) => {
+                    let display = store
+                        .load(&view.name)?
+                        .show(&view.name, endpoints(view.pair.as_deref()))?;
+                    write!(out, "{display}")?;
+                    Ok(())
+                }
                 ObservationCommand::System(cmd) => system(&store, cmd, out),
                 ObservationCommand::Connection(cmd) => connection(&store, cmd, out),
             }

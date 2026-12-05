@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use anyhow::{Result, anyhow, ensure};
 use clap::ValueEnum;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -12,27 +12,102 @@ pub enum Kind {
     Addition,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 pub struct Change {
     pub id: u64,
     pub pair: [String; 2],
     pub kind: Kind,
+    pub layer: String,
     pub text: String,
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "SavedDraft")]
 pub struct Draft {
     pub systems: BTreeSet<String>,
+    pub layers: BTreeSet<String>,
     pub changes: Vec<Change>,
     next_change_id: u64,
+}
+
+// Older save files omit both the draft's layers and every change's layer.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedDraft {
+    systems: BTreeSet<String>,
+    #[serde(default, deserialize_with = "supplied")]
+    layers: Option<Vec<String>>,
+    changes: Vec<SavedChange>,
+    next_change_id: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedChange {
+    id: u64,
+    pair: [String; 2],
+    kind: Kind,
+    #[serde(default, deserialize_with = "supplied")]
+    layer: Option<String>,
+    text: String,
+}
+
+// A supplied layer field must have its declared type, including in old files.
+fn supplied<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+impl TryFrom<SavedDraft> for Draft {
+    type Error = anyhow::Error;
+
+    fn try_from(saved: SavedDraft) -> Result<Self> {
+        let mut draft = Self {
+            systems: saved.systems,
+            layers: BTreeSet::new(),
+            changes: Vec::with_capacity(saved.changes.len()),
+            next_change_id: saved.next_change_id,
+        };
+        let layered = saved.layers.is_some();
+        if let Some(names) = saved.layers {
+            ensure!(!names.is_empty(), "a draft needs at least one layer");
+            for name in names {
+                draft.add_layer(&name)?;
+            }
+        } else {
+            draft.add_layer("main")?;
+        }
+        for change in saved.changes {
+            let layer = match (layered, change.layer) {
+                (true, Some(name)) => {
+                    draft.require_layer(&name)?;
+                    name
+                }
+                (false, None) => "main".to_owned(),
+                (true, None) => anyhow::bail!("missing layer for change c{}", change.id),
+                (false, Some(_)) => anyhow::bail!(
+                    "change c{} has a layer but the draft has no layers field",
+                    change.id
+                ),
+            };
+            draft.changes.push(Change {
+                id: change.id,
+                pair: change.pair,
+                kind: change.kind,
+                layer,
+                text: change.text,
+            });
+        }
+        Ok(draft)
+    }
 }
 
 impl Default for Draft {
     fn default() -> Self {
         Self {
             systems: BTreeSet::new(),
+            layers: BTreeSet::from(["main".to_owned()]),
             changes: Vec::new(),
             next_change_id: 1,
         }
@@ -251,14 +326,74 @@ fn allocate_id(next: &mut u64, entry: &str) -> Result<u64> {
 }
 
 impl Draft {
-    pub fn add_change(&mut self, a: &str, b: &str, kind: Kind, text: &str) -> Result<String> {
+    pub fn require_layer(&self, name: &str) -> Result<()> {
+        ensure!(self.layers.contains(name), "unknown layer {name:?}");
+        Ok(())
+    }
+
+    pub fn add_layer(&mut self, name: &str) -> Result<()> {
+        validate_name(name)?;
+        ensure!(
+            self.layers.insert(name.to_owned()),
+            "layer {name:?} already exists"
+        );
+        Ok(())
+    }
+
+    pub fn rename_layer(&mut self, old: &str, new: &str) -> Result<()> {
+        self.require_layer(old)?;
+        self.add_layer(new)?;
+        self.layers.remove(old);
+        for change in &mut self.changes {
+            if change.layer == old {
+                new.clone_into(&mut change.layer);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn delete_layer(&mut self, name: &str) -> Result<()> {
+        self.require_layer(name)?;
+        ensure!(
+            self.layers.len() > 1,
+            "keep at least one layer in the draft"
+        );
+        if let Some(change) = self.changes.iter().find(|change| change.layer == name) {
+            anyhow::bail!(
+                "layer {name:?} is used by c{}; move or delete its changes first",
+                change.id
+            );
+        }
+        self.layers.remove(name);
+        Ok(())
+    }
+
+    pub fn add_change(
+        &mut self,
+        a: &str,
+        b: &str,
+        kind: Kind,
+        text: &str,
+        layer: Option<&str>,
+    ) -> Result<String> {
         let pair = self.system_pair(a, b)?;
         validate_text(Self::ENTRY, text)?;
+        let layer = if let Some(name) = layer {
+            self.require_layer(name)?;
+            name.to_owned()
+        } else {
+            ensure!(
+                self.layers.len() == 1,
+                "specify --layer when the draft has several layers"
+            );
+            self.layers.first().unwrap().clone()
+        };
         let id = allocate_id(&mut self.next_change_id, Self::ENTRY)?;
         self.changes.push(Change {
             id,
             pair,
             kind,
+            layer,
             text: text.to_owned(),
         });
         Ok(format!("c{id}"))
@@ -270,13 +405,17 @@ impl Draft {
         text: Option<&str>,
         kind: Option<Kind>,
         pair: Option<(&str, &str)>,
+        layer: Option<&str>,
     ) -> Result<()> {
         ensure!(
-            text.is_some() || kind.is_some() || pair.is_some(),
-            "specify --text, --kind, or --pair"
+            text.is_some() || kind.is_some() || pair.is_some() || layer.is_some(),
+            "specify --text, --kind, --pair, or --layer"
         );
         let index = self.entry_index(id)?;
         let pair = pair.map(|(a, b)| self.system_pair(a, b)).transpose()?;
+        if let Some(name) = layer {
+            self.require_layer(name)?;
+        }
         let change = &mut self.changes[index];
         if let Some(text) = text {
             validate_text(Self::ENTRY, text)?;
@@ -287,6 +426,9 @@ impl Draft {
         }
         if let Some(pair) = pair {
             change.pair = pair;
+        }
+        if let Some(name) = layer {
+            name.clone_into(&mut change.layer);
         }
         Ok(())
     }
