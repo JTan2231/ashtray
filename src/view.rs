@@ -2,11 +2,16 @@ use std::borrow::Cow;
 use std::fmt::Write;
 
 use anyhow::Result;
-use comfy_table::{ContentArrangement, Table, presets::NOTHING};
+use comfy_table::{
+    ColumnConstraint::Absolute, ContentArrangement, Table, Width::Fixed, presets::NOTHING,
+};
 use terminal_size::terminal_size_of;
 
 use crate::model::{Change, Draft, Kind, Matrix, Observation};
 use crate::output::{MAX_WIDTH, write_wrapped};
+
+const DRAFT_COLUMN_WIDTH: u16 = 40;
+const COLUMN_GAP: u16 = 2;
 
 impl Draft {
     pub fn show(
@@ -53,25 +58,43 @@ impl Draft {
         };
         Ok(overview(
             heading(name, None, layer),
-            Self::entry_table(
-                self.changes
-                    .iter()
-                    .filter(|c| in_layer(c))
-                    .map(|c| (c, false)),
-            ),
+            self.overview_table(in_layer),
             empty,
         ))
     }
 
-    pub fn search_table(&self, matches: impl Fn(&str) -> bool) -> Option<Table> {
-        Self::entry_table(self.changes.iter().filter_map(|change| {
-            let references_match = !change.references.is_empty() && matches(&change.references);
-            (references_match || matches(&change.objective)).then_some((change, references_match))
-        }))
+    fn overview_table(&self, include: impl Fn(&Change) -> bool) -> Option<Table> {
+        let mut changes: Vec<_> = self.changes.iter().filter(|c| include(c)).collect();
+        if changes.is_empty() {
+            return None;
+        }
+        changes.sort_unstable_by_key(|c| (&c.pair, c.kind, c.id));
+
+        let mut table = plain_table(&[
+            "System A",
+            "System B",
+            "Kind",
+            "Layer",
+            "Objective",
+            "References",
+        ]);
+        for change in changes {
+            table.add_row(change_row(change, [&change.objective, &change.references]));
+        }
+        fit_draft_columns(&mut table);
+        Some(table)
     }
 
-    fn entry_table<'a>(entries: impl Iterator<Item = (&'a Change, bool)>) -> Option<Table> {
-        let mut changes: Vec<_> = entries.collect();
+    pub fn search_table(&self, matches: impl Fn(&str) -> bool) -> Option<Table> {
+        let mut changes: Vec<_> = self
+            .changes
+            .iter()
+            .filter_map(|change| {
+                let references_match = !change.references.is_empty() && matches(&change.references);
+                (references_match || matches(&change.objective))
+                    .then_some((change, references_match))
+            })
+            .collect();
         if changes.is_empty() {
             return None;
         }
@@ -80,12 +103,6 @@ impl Draft {
         let mut table =
             overview_table(&["System A", "System B", "Kind", "Layer", "ID", "Objective"]);
         for (change, show_references) in changes {
-            let [a, b] = &change.pair;
-            let kind = match change.kind {
-                Kind::Removal => "removal",
-                Kind::Modification => "modification",
-                Kind::Addition => "addition",
-            };
             let objective = if show_references {
                 Cow::Owned(format!(
                     "{}\nReferences\n{}",
@@ -94,16 +111,52 @@ impl Draft {
             } else {
                 Cow::Borrowed(change.objective.as_str())
             };
-            table.add_row([
-                a.as_str(),
-                b.as_str(),
-                kind,
-                change.layer.as_str(),
-                &format!("c{}", change.id),
-                objective.as_ref(),
-            ]);
+            table.add_row(change_row(
+                change,
+                [&format!("c{}", change.id), objective.as_ref()],
+            ));
         }
         Some(table)
+    }
+}
+
+fn change_row<'a>(change: &'a Change, [first, second]: [&'a str; 2]) -> [&'a str; 6] {
+    let [a, b] = &change.pair;
+    let kind = match change.kind {
+        Kind::Removal => "removal",
+        Kind::Modification => "modification",
+        Kind::Addition => "addition",
+    };
+    [a, b, kind, &change.layer, first, second]
+}
+
+fn fit_draft_columns(table: &mut Table) {
+    let widths = table.column_max_content_widths();
+    let terminal =
+        terminal_size_of(std::io::stdout()).map_or(usize::MAX, |(width, _)| usize::from(width.0));
+    let gaps = widths.len() - 1;
+    // Reserve two display columns per cell for wide characters.
+    let minimum = 2;
+    let gap = if terminal < widths.len() * usize::from(minimum) + gaps * usize::from(COLUMN_GAP) {
+        1
+    } else {
+        COLUMN_GAP
+    };
+    let available = terminal.saturating_sub(gaps * usize::from(gap));
+    let cap = (minimum..=DRAFT_COLUMN_WIDTH)
+        .rev()
+        .find(|&cap| {
+            widths
+                .iter()
+                .map(|&width| usize::from(width.min(cap)))
+                .sum::<usize>()
+                <= available
+        })
+        .unwrap_or(minimum);
+    for (column, width) in table.column_iter_mut().zip(widths) {
+        column
+            .set_padding((0, gap))
+            .set_constraint(Absolute(Fixed(width.min(cap) + gap)));
     }
 }
 
@@ -217,14 +270,18 @@ fn write_entries<'a>(
 fn overview_table(headers: &[&str]) -> Table {
     let width =
         terminal_size_of(std::io::stdout()).map_or(MAX_WIDTH, |(width, _)| width.0.min(MAX_WIDTH));
-    let mut table = Table::new();
+    let mut table = plain_table(headers);
     table
-        .load_style(NOTHING)
         .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_width(width)
-        .set_header(headers);
+        .set_width(width);
+    table
+}
+
+fn plain_table(headers: &[&str]) -> Table {
+    let mut table = Table::new();
+    table.load_style(NOTHING).set_header(headers);
     for column in table.column_iter_mut() {
-        column.set_padding((0, 2));
+        column.set_padding((0, COLUMN_GAP));
     }
     table
 }

@@ -63,8 +63,11 @@ Use
 .Fl -help
 after a command to read its usage.
 .Pp
-Command output, help, and error messages fit within 80 display columns.
-On narrower terminals, overview tables reduce their column widths.
+The draft overview uses a width limit for each column.
+See
+.Cm draft show .
+Other command output, help, and error messages fit within 80 display columns.
+Overview and search tables use narrower columns on smaller terminals.
 .Sh COMMANDS
 .Ss Search
 .Cm search
@@ -91,10 +94,11 @@ Search matches the full text of each field before it wraps text for display.
 For a draft change, a match in either field is sufficient.
 .Pp
 For an edge search, each group of matches starts with the record type and name.
-The rows have the same fields and order as
-.Cm draft show
-or
+Draft matches show both system names, the kind, the layer, the change ID,
+and the objective in that order.
+Observation matches show the same fields as
 .Cm observation show .
+Matches use the same row order as their overview.
 If the references match, they appear below the objective.
 Use the record type, name, and endpoint pair with the corresponding
 .Cm show
@@ -175,11 +179,12 @@ List all your draft names.
 .Op Fl -layer Ar layer
 .Xc
 Show one table row for each proposed change in the overview.
-Each row gives both system names, the kind, the layer, the change ID,
-and the full objective.
-Long objectives continue in the
-.Sy Objective
-column.
+Each row gives both system names, the kind, the layer, the objective, and
+the references.
+The references cell is blank when a change has no references.
+Each column uses up to 40 display columns for text.
+Long text wraps within its column.
+The width limit decreases on terminals that have less space.
 The table groups rows by system pair in ascending name order.
 Within each pair, removals come first, then modifications, then additions.
 Within each kind, rows follow numeric ID order.
@@ -187,7 +192,8 @@ Within each kind, rows follow numeric ID order.
 Use
 .Fl -pair
 to read one pair across its layers, grouped by kind.
-The pair view shows a references block below each objective.
+Each entry gives its change ID and objective.
+A references block follows the objective.
 An empty block shows
 .Dq (none) .
 Use
@@ -423,8 +429,8 @@ Show the proposed changes.
 ashtray draft show billing
 
 billing
-System A  System B  Kind     Layer  ID  Objective
-ledger    payments  removal  main   c1  Retire the export
+System A  System B  Kind     Layer  Objective          References
+ledger    payments  removal  main   Retire the export
 .Ed
 .Pp
 Inspect the same pair in detail.

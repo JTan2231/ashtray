@@ -31,6 +31,20 @@ impl Session {
     }
 
     #[track_caller]
+    fn draft_overview(&self, args: &[&str]) -> String {
+        let output = self
+            .command()
+            .args(["draft", "show"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_width(&text, 6 * 40 + 5 * 2);
+        text
+    }
+
+    #[track_caller]
     fn observation(&self, args: &[&str]) -> String {
         stdout(
             self.command()
@@ -67,10 +81,18 @@ fn stdout(output: Output) -> String {
 #[track_caller]
 fn read_output(bytes: Vec<u8>) -> String {
     let text = String::from_utf8(bytes).unwrap();
-    for line in text.lines() {
-        assert!(line.width() <= 80, "line exceeds 80 columns: {line:?}");
-    }
+    assert_width(&text, 80);
     text
+}
+
+#[track_caller]
+fn assert_width(text: &str, width: usize) {
+    for line in text.lines() {
+        assert!(
+            line.width() <= width,
+            "line exceeds {width} columns: {line:?}"
+        );
+    }
 }
 
 fn words(text: &str) -> String {
@@ -83,12 +105,12 @@ fn manage_a_draft_across_working_directories() {
     let project = tempdir().unwrap();
     user.run_from(project.path(), &["draft", "create", "billing"]);
     assert_eq!(
-        user.run(&["draft", "show", "billing"]),
+        user.draft_overview(&["billing"]),
         "billing\nNo systems in this draft.\n"
     );
     user.run_from(project.path(), &["system", "add", "billing", "ledger"]);
     assert_eq!(
-        user.run(&["draft", "show", "billing"]),
+        user.draft_overview(&["billing"]),
         "billing\nNo proposed changes.\n"
     );
 
@@ -148,11 +170,11 @@ fn replace_a_proposal_and_continue_from_its_supplied_change_id() {
         "Record refunds",
     ]);
     assert_eq!(next, "c12\n");
-    let overview = user.run(&["draft", "show", "billing"]);
+    let overview = user.draft_overview(&["billing"]);
     assert!(
         words(&overview).ends_with(concat!(
-            "ledger ledger addition main c7 Record payments ",
-            "ledger ledger addition main c12 Record refunds",
+            "ledger ledger addition main Record payments ",
+            "ledger ledger addition main Record refunds",
         )),
         "{overview}"
     );
@@ -254,12 +276,13 @@ fn review_a_stock_hold_by_system_pair_and_product_layer() {
     );
     assert!(!pair.contains("c3"), "{pair}");
 
-    let product = user.run(&["draft", "show", "stock-hold", "--layer", "product"]);
+    let product = user.draft_overview(&["stock-hold", "--layer", "product"]);
     assert!(
-        product.contains("c2") && product.contains("c3"),
+        words(&product).contains("The shopper has ten minutes to pay for the last unit.")
+            && product.contains("Show the hold timer."),
         "{product}"
     );
-    assert!(!product.contains("c1"), "{product}");
+    assert!(!product.contains("Reserve the last unit"), "{product}");
     let filtered = user.run(&[
         "draft",
         "show",
@@ -318,26 +341,25 @@ fn move_a_change_between_layers_before_retiring_a_layer() {
         user.run(&["layer", "list", "release"]),
         "engineering\nproduct\n"
     );
-    let hits = user.run(&["draft", "show", "release", "--layer", "engineering"]);
+    let hits = user.draft_overview(&["release", "--layer", "engineering"]);
     assert!(
-        words(&hits).contains("engineering c1 Publish receipts"),
+        words(&hits).contains("engineering Publish receipts"),
         "{hits}"
     );
     user.reject(&["layer", "delete", "release", "engineering"]);
 
     user.run(&["change", "edit", "release", "c1", "--layer", "product"]);
-    let previous = user.run(&["draft", "show", "release", "--layer", "engineering"]);
-    assert!(!previous.contains("c1"), "{previous}");
+    let previous = user.draft_overview(&["release", "--layer", "engineering"]);
+    assert!(previous.contains("No proposed changes."), "{previous}");
     user.run(&["layer", "delete", "release", "engineering"]);
     assert_eq!(user.run(&["layer", "list", "release"]), "product\n");
     assert_eq!(user.run(&add), "c2\n");
-    let entries = user.run(&["draft", "show", "release"]);
-    for id in ["c1", "c2"] {
-        assert!(
-            words(&entries).contains(&format!("product {id} Publish receipts")),
-            "{entries}"
-        );
-    }
+    let entries = user.draft_overview(&["release"]);
+    assert_eq!(
+        words(&entries).matches("product Publish receipts").count(),
+        2,
+        "{entries}"
+    );
 }
 
 #[test]
@@ -429,13 +451,13 @@ fn review_cross_system_and_local_changes_after_renaming_a_system() {
     user.run(&["system", "rename", "billing", "api", "payments"]);
 
     assert_eq!(
-        user.run(&["draft", "show", "billing"]),
+        user.draft_overview(&["billing"]),
         concat!(
             "billing\n",
-            "System A  System B  Kind          Layer  ID  Objective\n",
-            "ledger    payments  removal       main   c3  Retire CSV\n",
-            "ledger    payments  modification  main   c1  Send the currency\n",
-            "payments  payments  addition      main   c2  Add receipts\n",
+            "System A  System B  Kind          Layer  Objective          References\n",
+            "ledger    payments  removal       main   Retire CSV\n",
+            "ledger    payments  modification  main   Send the currency\n",
+            "payments  payments  addition      main   Add receipts\n",
         )
     );
     let pair = user.run(&["draft", "show", "billing", "--pair", "payments", "ledger"]);
@@ -499,13 +521,82 @@ fn revise_a_change_to_remove_a_system_from_the_proposal() {
         words(&details).contains(&format!("Modifications main {id} {statement}")),
         "{details}"
     );
-    let overview = user.run(&["draft", "show", "billing"]);
+    let overview = user.draft_overview(&["billing"]);
     assert_eq!(
         words(&overview),
         format!(
-            "billing System A System B Kind Layer ID Objective ledger ledger modification main c1 {statement}"
+            "billing System A System B Kind Layer Objective References ledger ledger modification main {statement}"
         )
     );
+}
+
+#[test]
+fn read_wide_changes_in_a_draft_overview() {
+    let user = Session::new();
+    let first = "1".repeat(41);
+    let second = "2".repeat(41);
+    let layer = "3".repeat(41);
+    let objective = "界".repeat(21);
+    let references = "4".repeat(41);
+    let draft = serde_json::json!({
+        "systems": [first, second],
+        "layers": [layer],
+        "next_change_id": 2,
+        "changes": [{
+            "id": 1, "pair": [first, second], "kind": "addition", "layer": layer,
+            "text": objective, "references": references
+        }]
+    });
+    user.run(&["draft", "set", "capacity", "--json", &draft.to_string()]);
+
+    let overview = user.draft_overview(&["capacity"]);
+    let first_row = overview.lines().nth(2).unwrap();
+    assert_eq!(
+        first_row
+            .split_whitespace()
+            .map(UnicodeWidthStr::width)
+            .collect::<Vec<_>>(),
+        [40, 40, 8, 40, 40, 40],
+        "{overview}"
+    );
+    let assert_complete = |display: &str| {
+        for (marker, count) in [('1', 41), ('2', 41), ('3', 41), ('界', 21), ('4', 41)] {
+            assert_eq!(display.matches(marker).count(), count, "{display}");
+        }
+    };
+    assert_complete(&overview);
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut terminal = Command::new("/usr/bin/script")
+            .args([
+                "-q",
+                "/dev/null",
+                "/bin/sh",
+                "-c",
+                "stty cols 60 rows 24 && exec \"$@\"",
+                "ashtray-test",
+                env!("CARGO_BIN_EXE_ashtray"),
+                "draft",
+                "show",
+                "capacity",
+            ])
+            .current_dir(user.home.path())
+            .env("HOME", user.home.path())
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Keep the input pipe open so the terminal receives no EOF control character.
+        let _input = terminal.stdin.take();
+        let output = terminal.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let narrow = String::from_utf8(output.stdout).unwrap();
+        assert_width(&narrow, 60);
+        assert_complete(&narrow);
+    }
 }
 
 #[test]
@@ -527,12 +618,18 @@ fn review_and_revise_the_references_for_a_change() {
     ]);
     assert_eq!(id, "c1\n");
 
-    let overview = user.run(&["draft", "show", "receipts"]);
-    assert!(
-        words(&overview).contains("ID Objective api api addition main c1 Issue a receipt"),
-        "{overview}"
+    let overview = user.draft_overview(&["receipts"]);
+    assert_eq!(
+        words(&overview),
+        concat!(
+            "receipts System A System B Kind Layer Objective References ",
+            "api api addition main Issue a receipt after settlement. src/receipts.rs POST /receipts",
+        )
     );
-    assert!(!overview.contains("src/receipts.rs"), "{overview}");
+    let lines: Vec<_> = overview.lines().collect();
+    let references_column = lines[1].find("References").unwrap();
+    assert_eq!(&lines[2][references_column..], "src/receipts.rs");
+    assert_eq!(&lines[3][references_column..], "POST /receipts");
 
     let detail = ["draft", "show", "receipts", "--pair", "api", "api"];
     let pair = user.run(&detail);
@@ -664,17 +761,14 @@ fn two_terminals_can_add_changes_to_the_same_draft() {
     let details = user.run(&[
         "draft", "show", "checkout", "--pair", "payments", "payments",
     ]);
-    let overview = user.run(&["draft", "show", "checkout"]);
+    let overview = user.draft_overview(&["checkout"]);
     for (id, statement) in ids.iter().zip(statements) {
         assert!(
             details.contains(&format!("  {}  {statement}\n", id.trim())),
             "{details}"
         );
         assert!(
-            words(&overview).contains(&format!(
-                "payments payments modification main {} {statement}",
-                id.trim()
-            )),
+            words(&overview).contains(&format!("payments payments modification main {statement}")),
             "{overview}"
         );
     }
